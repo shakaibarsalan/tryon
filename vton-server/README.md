@@ -18,7 +18,7 @@ python fashn-vton-1.5/scripts/download_weights.py --weights-dir ~/.cache/tryon-v
 Then, from this folder:
 
 ```bash
-python server.py --port 7861 --dtype float16 --steps 10 --guidance 1.0
+python server.py --port 7861 --dtype float16 --steps 15 --guidance 1.5 --cfg-steps 10
 ```
 
 and start the API with `--var PROVIDER:self-hosted` (see the main README).
@@ -27,7 +27,7 @@ and start the API with `--var PROVIDER:self-hosted` (see the main README).
 
 - The model builds its RoPE frequencies in float64, which MPS doesn't support. `runner.py` swaps in a float32 copy.
 - Attention builds the full attention matrix: about 6,900 image tokens and a batch of 2 for guidance came to several GB per layer, and a 32 GB Mac swapped (24.8 GB of GPU memory in use, no result after ten minutes). On MPS attention runs in chunks of 1024 queries (`VTON_ATTN_CHUNK`), with the same result.
-- `--guidance 1.0` skips the unconditional half of every step, which halves the time.
+- `--guidance 1.0` skips the unconditional half of every step, which halves the time, but on a real person it lost garment details (a chest logo smeared into a stripe). `--cfg-steps 10` guides only the first 10 steps, where the garment's layout is decided, and runs the rest at half the cost: 15 steps took 124 s and looked like 20 fully guided steps (198 s).
 
 ## Speed
 
@@ -37,6 +37,8 @@ One render of the repo's sample model on a MacBook Pro M1 Pro (32 GB), measured 
 |---|---|
 | float16, 10 steps, guidance 1.0 | 93-103 s (shirt, kurti, dress) |
 | float16, 10 steps, guidance 1.5 | 167 s |
+
+On a frame of a real person (30 Nov 2026, see the main README): 10 steps at guidance 1.0 took 63 s, 15 steps guided for the first 10 took 124 s, 20 fully guided steps 198 s.
 
 ```bash
 python bench.py --steps 10 --dtype float16 --guidance 1.0

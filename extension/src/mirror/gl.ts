@@ -90,11 +90,14 @@ uniform float uSceneLum;
 uniform vec2 uCenter;
 uniform bool uDebug;
 uniform float uFold;
+uniform float uGrain; // the camera's noise, laid on an AI render (sigma, 0..1)
+uniform float uFrame;
 uniform vec3 uOld;
 uniform bool uHasOld;
 out vec4 o;
 
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float segDist(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
@@ -267,6 +270,9 @@ void main() {
     // surroundings). Absolute brightness would carry over the colour of the clothes underneath.
     float fold = clamp(l / lb, 0.85, 1.15);
     gc *= mix(1.0, fold, uFold);
+    // An AI render is clean and still while the camera picture around it grains and flickers: the
+    // same grain, new every frame, makes it part of the picture instead of a print laid over it.
+    if (uGrain > 0.0) gc += (hash(floor(p) + vec2(uFrame * 7.13, uFrame * 3.71)) + hash(floor(p) * 1.37 + uFrame) - 1.0) * uGrain * 2.45;
     float a = g.a;
     // A hand or forearm in front of the body stays in front of the garment's body (not its sleeves).
     if (uHasMask) a *= 1.0 - handInFront(vuv, p) * smoothstep(0.2, 0.4, torsoW / max(g.a, 1e-3));
@@ -340,6 +346,8 @@ export interface FrameInput {
   skin: [number, number, number];
   sceneLum: number;
   fill: [number, number, number];
+  /** The camera's sensor noise (sigma, 0..1), for an AI render worn on the body. */
+  grain?: number;
   mirrored: boolean;
   takeOff: boolean;
   /** Show the body mask instead of the picture (developer view). */
@@ -370,6 +378,7 @@ export class MirrorRenderer {
   private lastMask: Uint8Array | null = null;
   /** How much of the camera's folds go onto the garment (0..1). */
   private fold = 0.8;
+  private frameNo = 0;
   private readonly garmentTex: WebGLTexture;
   private readonly renderTex: WebGLTexture;
   /** Where in the camera frame (video px) the AI render's photo was taken, while one is worn. */
@@ -633,6 +642,8 @@ export class MirrorRenderer {
     gl.uniform2f(u("uCenter"), c.x, c.y);
     gl.uniform1i(u("uDebug"), f.debug ? 1 : 0);
     gl.uniform1f(u("uFold"), this.fold);
+    gl.uniform1f(u("uGrain"), this.fold === 0 ? Math.min(0.05, f.grain ?? 0) : 0);
+    gl.uniform1f(u("uFrame"), (this.frameNo = (this.frameNo + 1) % 997));
     gl.uniform3f(u("uOld"), ...(f.oldColour ?? [0, 0, 0]));
     gl.uniform1i(u("uHasOld"), f.oldColour ? 1 : 0);
     gl.bindVertexArray(this.quad);

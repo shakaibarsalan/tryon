@@ -188,6 +188,26 @@ export function withHips(a: Anchors, guess = HIP_GUESS): Anchors {
   return { ...a, lh: { x: hip.x + across.x * half, y: hip.y + across.y * half }, rh: { x: hip.x - across.x * half, y: hip.y - across.y * half } };
 }
 
+/**
+ * A camera's sensor noise (sigma, 0..1 of full scale) from a patch of its frame: the median of the
+ * differences between neighbouring pixels, which edges and texture barely move, scaled to a sigma
+ * (median |N(0, 2 sigma^2)| = 0.6745 * sqrt(2) * sigma).
+ */
+export function noiseSigma(rgba: Uint8ClampedArray, width: number, height: number): number {
+  const d: number[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x + 1 < width; x++) {
+      const i = (y * width + x) * 4;
+      const a = rgba[i]! * 0.299 + rgba[i + 1]! * 0.587 + rgba[i + 2]! * 0.114;
+      const b = rgba[i + 4]! * 0.299 + rgba[i + 5]! * 0.587 + rgba[i + 6]! * 0.114;
+      d.push(Math.abs(a - b));
+    }
+  }
+  if (!d.length) return 0;
+  d.sort((p, q) => p - q);
+  return d[d.length >> 1]! / (0.6745 * Math.SQRT2) / 255;
+}
+
 /** Pose landmark (normalised 0..1) to canvas pixels for a crop of the video, optionally mirrored. */
 export function toCanvas(
   lm: { x: number; y: number },

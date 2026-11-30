@@ -163,6 +163,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--dtype", default=os.environ.get("VTON_DTYPE", "auto"), help="auto, float32, float16 or bfloat16")
     p.add_argument("--steps", type=int, default=int(os.environ.get("VTON_STEPS", "30")), help="default diffusion steps (10-50)")
     p.add_argument("--guidance", type=float, default=float(os.environ.get("VTON_GUIDANCE", "1.5")), help="1.0 skips the unconditional pass (about 2x faster)")
+    p.add_argument("--cfg-steps", type=int, default=int(os.environ.get("VTON_CFG_STEPS", "0")), help="guide only the first N steps (0 = all), the rest at half cost")
     p.add_argument("--fake", action="store_true", help="no model: return the person photo after a short wait (UI work)")
     args = p.parse_args(argv)
 
@@ -179,7 +180,7 @@ def main(argv: Optional[list] = None) -> int:
     else:
         from runner import FashnRunner
 
-        runner_obj = FashnRunner(args.weights_dir, device=args.device, dtype=args.dtype, guidance=args.guidance)
+        runner_obj = FashnRunner(args.weights_dir, device=args.device, dtype=args.dtype, guidance=args.guidance, cfg_steps=max(0, args.cfg_steps))
 
     store = JobStore()
     httpd = serve(args.host, args.port, store, runner_obj.run, runner_obj.info, token, max(10, min(50, args.steps)))

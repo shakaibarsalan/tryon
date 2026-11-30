@@ -74,15 +74,17 @@ It hasn't been measured on a low-end laptop or a phone yet. Phones can't run Chr
 
 `vton-server/` runs the open FASHN VTON 1.5 model (Apache-2.0) behind a small JSON API, and the API's `self-hosted` provider sends renders to it. It runs on Apple Silicon with PyTorch's Metal backend after two fixes: the model builds its position encodings in float64, which Metal doesn't support, and its attention builds full 6,912 by 6,912 matrices, which made a 32 GB Mac swap, so attention runs in chunks.
 
-Measured on a MacBook Pro M1 Pro, 32 GB, for one render of the sample model:
+Measured on a MacBook Pro M1 Pro, 32 GB, for one render of the owner standing in his room (a frame of his own camera) in Pangaia's white tee, same seed:
 
-| Settings | Time |
-|---|---|
-| float16, 10 steps, guidance 1.0 (the default) | 93-103 s |
-| float16, 10 steps, guidance 1.5 | 167 s |
-| In the extension, from "Try it on" to the result, on six live stores | 118-132 s |
+| Settings | Time | Looks |
+|---|---|---|
+| float16, 10 steps, guidance 1.0 (the old default) | 63 s | the small chest logo smeared into a stripe across the shirt, a dark line along the hem |
+| float16, 20 steps, guidance 1.0 | 108 s | the same stripe, sharper |
+| float16, 20 steps, guidance 1.5 | 198 s | a real T-shirt: the logo where it is on the product, clean sleeves and hem |
+| float16, 30 steps, guidance 1.5 | 292 s | the same as 20 steps |
+| float16, 15 steps, guidance 1.5 on the first 10 (the default) | 124 s | the same as 20 steps (0.97 of 255 apart on average) |
 
-Guidance 1.0 skips the model's second pass, which halves the time. On the sample garments it looked as good. Before rendering, the server checks the photo shows one person and enough of the body for the garment (shoulders for tops, so a photo of you sitting at a laptop works; hips and knees for dresses), and answers with a clear message if not.
+Guidance 1.0 skips the model's second pass and halves the time, and on the AI sample model it looked as good, but on a real person it lost the garment's details. Guidance decides the garment's layout in the early steps, so the server guides only those (`--cfg-steps`) and runs the rest at half the cost. Before rendering, the server checks the photo shows one person and enough of the body for the garment (shoulders for tops, so a photo of you sitting at a laptop works; hips and knees for dresses), and answers with a clear message if not.
 
 ## How it works
 
@@ -172,7 +174,7 @@ npm run build -w extension           # dev build into extension/dist
 **Free AI renders on a Mac.** Install PyTorch and FASHN VTON 1.5 in a virtual environment, download the weights (about 2 GB), and start the server. See [vton-server/README.md](vton-server/README.md) for the exact steps.
 
 ```bash
-python vton-server/server.py --port 7861 --dtype float16 --steps 10 --guidance 1.0
+python vton-server/server.py --port 7861 --dtype float16 --steps 15 --guidance 1.5 --cfg-steps 10
 ```
 
 **The API, using that server:**

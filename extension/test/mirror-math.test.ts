@@ -17,6 +17,7 @@ import {
   closeGaps,
   defringe,
   HIP_GUESS,
+  noiseSigma,
   withHips,
 } from "../src/lib/mirror/math";
 
@@ -276,5 +277,30 @@ describe("defringing a cut-out", () => {
     expect([rgba[12], rgba[13], rgba[14]]).toEqual([20, 20, 20]);
     expect([rgba[16], rgba[17], rgba[18]]).toEqual([200, 200, 200]); // fully transparent: untouched
     expect(Array.from(alpha)).toEqual([255, 255, 140, 60, 0, 0]);
+  });
+});
+
+describe("noiseSigma", () => {
+  /** A grey patch with Gaussian noise of `sigma` levels (seeded), and optionally a hard edge. */
+  function patch(sigma: number, edge = false): Uint8ClampedArray {
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+    const rgba = new Uint8ClampedArray(64 * 64 * 4);
+    for (let i = 0; i < 64 * 64; i++) {
+      const g = Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+      const v = (edge && i % 64 >= 32 ? 200 : 100) + g * sigma;
+      rgba.set([v, v, v, 255], i * 4);
+    }
+    return rgba;
+  }
+
+  it("measures a camera's sensor noise", () => {
+    expect(noiseSigma(patch(0), 64, 64)).toBe(0);
+    expect(noiseSigma(patch(6), 64, 64) * 255).toBeGreaterThan(5);
+    expect(noiseSigma(patch(6), 64, 64) * 255).toBeLessThan(7);
+  });
+
+  it("isn't fooled by an edge in the patch", () => {
+    expect(noiseSigma(patch(4, true), 64, 64) * 255).toBeLessThan(5);
   });
 });

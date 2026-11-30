@@ -25,6 +25,7 @@ import {
   sleeveJoints,
   toCanvas,
   topHemRow,
+  noiseSigma,
   withHips,
   type AnchorKey,
   type Anchors,
@@ -259,15 +260,20 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
     // so the old long sleeves and collar don't show around the garment. Not the hands, which move on
     // their own: skin within a hand's reach of a wrist stays the live camera's.
     const wear = clothes.slice();
+    // The arms alone (skin beyond the garment), which carry on below its hem: cut there, a forearm
+    // hanging past a T-shirt's hem ended in a straight line.
+    const arms = new Uint8ClampedArray(w * h);
     if (skinMask && skinMask.length === w * h) {
       const sw = seen.ls && seen.rs ? Math.hypot(seen.ls.x - seen.rs.x, seen.ls.y - seen.rs.y) : 0;
       const hands = [seen.lw, seen.rw].filter((p): p is Pt => !!p);
       for (let i = 0; i < skinMask.length; i++) {
-        const v = ramp(skinMask[i]!);
+        let v = ramp(skinMask[i]!);
         if (v <= wear[i]!) continue;
         const x = i % w, y = (i - x) / w;
-        if (hands.some((p) => Math.hypot(p.x - x, p.y - y) < 0.3 * sw)) continue;
-        wear[i] = v;
+        // Fading out over the hand, so the live hand takes over without a seam.
+        for (const p of hands) v *= Math.min(1, Math.max(0, (Math.hypot(p.x - x, p.y - y) / Math.max(1, sw) - 0.18) / 0.14));
+        arms[i] = v;
+        wear[i] = Math.max(wear[i]!, v);
       }
     }
 
@@ -307,8 +313,12 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
       for (let x = Math.max(0, Math.floor(left)); x < Math.min(w, Math.ceil(right)); x++) {
         const i = y * w + x;
         if (plain && Math.abs(pixels.data[i * 4]! - br) + Math.abs(pixels.data[i * 4 + 1]! - bg) + Math.abs(pixels.data[i * 4 + 2]! - bb) < 45) continue;
-        alpha[i] = wear[i]! * fade;
+        alpha[i] = Math.max(wear[i]! * fade, arms[i]!);
       }
+    }
+    // Below the garment's hem only the arms go on, down to the hands.
+    for (let y = Math.max(0, Math.ceil(bottom)); y < h; y++) {
+      for (let x = Math.max(0, Math.floor(left)); x < Math.min(w, Math.ceil(right)); x++) alpha[y * w + x] = arms[y * w + x]!;
     }
     alpha = keepMainBlobs(alpha, w, h, 0.15);
     // Strands of the model's hair across the garment are left out by the segmenter: close those thin gaps.
@@ -519,7 +529,16 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
     const y = Math.floor((vy - maskShift.y / videoH) * maskH);
     return x < 0 || y < 0 || x >= maskW || y >= maskH ? -1 : m[y * maskW + x]!;
   };
+  // The camera's noise, from a patch of its frame at full resolution (a corner: usually wall).
+  const noisePatch = document.createElement("canvas");
+  noisePatch.width = 64;
+  noisePatch.height = 64;
+  const nctx = noisePatch.getContext("2d", { willReadFrequently: true })!;
+  let grain = 0;
   const sample = (mask: Uint8Array | null) => {
+    nctx.drawImage(video, crop.sx + 8, crop.sy + 8, 64, 64, 0, 0, 64, 64);
+    const sigma = noiseSigma(nctx.getImageData(0, 0, 64, 64).data, 64, 64);
+    grain = grain ? grain * 0.7 + sigma * 0.3 : sigma;
     pctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, probe.width, probe.height);
     const px = pctx.getImageData(0, 0, probe.width, probe.height).data;
     const skinAcc = [0, 0, 0, 0];
@@ -701,6 +720,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         skin,
         sceneLum,
         fill,
+        grain,
         mirrored,
         takeOff: level.takeOff && liveMask !== null,
         maskShift,

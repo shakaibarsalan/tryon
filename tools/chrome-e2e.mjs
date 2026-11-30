@@ -565,17 +565,20 @@ async function main() {
           recorder?.mark(`try:${store.name}`);
           t0 = Date.now();
           await inPanel("document.getElementById('mirror-real').click(); true");
+          // A result from an earlier run can still be on show while "Make it real" picks its frame
+          // (up to 4 s): only a new picture counts.
         } else {
           recorder?.mark(`try:${store.name}`);
           await waitUntil(() => inPanel("!document.getElementById('try-btn').disabled"), 45_000, "Try it on enabled");
           await inPanel("document.getElementById('try-btn').click(); true");
         }
         const progress = new Set();
+        const shownBefore = await inPanel("document.getElementById('result').hidden ? '' : (document.getElementById('result-img').src || '').slice(-200)");
         const outcome = await waitUntil(
           async () => {
             const p = await inPanel("document.getElementById('progress').hidden ? '' : document.getElementById('progress-text').textContent");
             if (p) progress.add(p.replace(/\s\d+:\d+$/, ""));
-            if (await shown("result")) return "result";
+            if ((await shown("result")) && (!shownBefore || (await inPanel("(document.getElementById('result-img').src || '').slice(-200)")) !== shownBefore)) return "result";
             if (await shown("try-error")) return "error";
             return undefined;
           },

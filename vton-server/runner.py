@@ -85,7 +85,7 @@ class FakeRunner:
 
 
 class FashnRunner:
-    def __init__(self, weights_dir: str, device: str = "auto", dtype: str = "auto", guidance: float = 1.5):
+    def __init__(self, weights_dir: str, device: str = "auto", dtype: str = "auto", guidance: float = 1.5, cfg_steps: int = 0):
         import torch
 
         if device == "auto":
@@ -105,8 +105,12 @@ class FashnRunner:
             self.pipe.tryon_model.to(dtype=want)
         self.dtype = str(self.pipe.inference_dtype).replace("torch.", "")
         self.guidance = guidance
+        self.cfg_steps = cfg_steps
+        self._model_calls = 0
         if guidance <= 1.0:
             self._skip_unconditional_pass()
+        elif cfg_steps > 0:
+            self._guide_first_steps_only()
         self.load_s = time.time() - t0
         log.info("FASHN VTON 1.5 loaded on %s (%s) in %.1f s", self.device, self.dtype, self.load_s)
 
@@ -174,8 +178,29 @@ class FashnRunner:
 
         model.forward_for_cfg = conditional_only
 
+    def _guide_first_steps_only(self) -> None:
+        """Guidance for the first `cfg_steps` steps only, then the conditional pass alone (half the cost).
+
+        Guidance shapes the garment's layout early on: with none at all (guidance 1.0) Pangaia's small
+        chest logo smeared into a stripe across the shirt and a dark line ran along the hem. Upstream
+        computes the unconditional half on every step, even the final ones it doesn't guide.
+        """
+        from fashn_vton.utils import compact
+
+        model = self.pipe.tryon_model
+        full = model.forward_for_cfg
+
+        def forward_for_cfg(*args, **kwargs):
+            self._model_calls += 1
+            if self._model_calls <= self.cfg_steps:
+                return full(*args, **kwargs)
+            out = model.forward(*args, **compact(kwargs))["x"]
+            return {"v_c": out, "v_u": out}
+
+        model.forward_for_cfg = forward_for_cfg
+
     def info(self) -> dict:
-        return {"ready": True, "device": self.device, "dtype": self.dtype, "guidance": self.guidance, "model": "fashn-vton-1.5"}
+        return {"ready": True, "device": self.device, "dtype": self.dtype, "guidance": self.guidance, "cfg_steps": self.cfg_steps, "model": "fashn-vton-1.5"}
 
     def _people(self, rgb) -> List[Dict]:
         """Every person the detector finds: box area and the 17 COCO body keypoint scores."""
@@ -220,6 +245,7 @@ class FashnRunner:
             job.timings["checks"] = time.time() - t0
 
             t1 = time.time()
+            self._model_calls = 0
             self._current = job
             try:
                 out = self.pipe(
