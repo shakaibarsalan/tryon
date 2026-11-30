@@ -605,7 +605,9 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   let waiting: { category: MirrorCategory; hint: string } | null = null;
   const previewAll = /mirror-preview/.test(location.hash);
   // The part of the camera frame the last snapshot sent to the AI: its render lines up with it.
-  let lastSnap: CropPlan | null = null;
+  let lastSnap: { crop: CropPlan; centre: Pt | null } | null = null;
+  // The snapshot of the AI render being worn: its fill follows the body from where it was then.
+  let wornSnap: { crop: CropPlan; centre: Pt | null } | null = null;
   let garmentToken = 0;
   let preparing = false;
   let stopped = false;
@@ -721,6 +723,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         sceneLum,
         fill,
         grain,
+        renderShift: wornSnap?.centre && centre ? { x: centre.x + crop.sx - wornSnap.centre.x, y: centre.y + crop.sy - wornSnap.centre.y } : null,
         mirrored,
         takeOff: level.takeOff && liveMask !== null,
         maskShift,
@@ -785,6 +788,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         preparing = false;
         renderer.setGarment(null, null);
         renderer.setRender(null, null);
+        wornSnap = null;
         return null;
       }
       waiting = null;
@@ -801,10 +805,12 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         renderer.setGarment(prepared.canvas, prepared.mesh, !!g.fitted);
         // The render as a whole lines up with the frame it was made from (same shape): it fills in
         // where the old clothes stick out from under the new garment.
-        const render = g.fitted && lastSnap ? await loadImage(g.dataUrl).catch(() => null) : null;
+        const snap = lastSnap;
+        const render = g.fitted && snap ? await loadImage(g.dataUrl).catch(() => null) : null;
         if (token !== garmentToken) return prepared.info;
-        const fits = render && lastSnap && Math.abs(render.naturalWidth / render.naturalHeight - lastSnap.sw / lastSnap.sh) < 0.03;
-        renderer.setRender(fits ? render : null, fits ? lastSnap : null);
+        const fits = render && snap && Math.abs(render.naturalWidth / render.naturalHeight - snap.crop.sw / snap.crop.sh) < 0.03;
+        wornSnap = fits ? snap : null;
+        renderer.setRender(fits ? render : null, fits ? snap.crop : null);
         if (profile) {
           dev.__mirrorGarment = prepared.canvas.toDataURL("image/png");
           dev.__mirrorRest = prepared.anchors;
@@ -824,7 +830,9 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         const fresh = lanes && performance.now() - lanes.pose.at < 400 ? lanes.pose.latest : null;
         const plan = planSnapshot(fresh, videoW, videoH, category, crop);
         if ("crop" in plan) {
-          lastSnap = plan.crop;
+          // Torso centre in video pixels when the photo was taken.
+          const c = torsoCentre(target);
+          lastSnap = { crop: plan.crop, centre: c ? { x: c.x + crop.sx, y: c.y + crop.sy } : null };
           const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
           return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height };
         }

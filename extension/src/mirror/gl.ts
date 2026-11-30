@@ -71,6 +71,7 @@ uniform sampler2D uVideo, uMask, uPlate, uLayer, uAux, uClothes, uRender;
 uniform vec4 uCrop;
 uniform bool uHasRender;
 uniform vec4 uRenderCrop; // where the AI render's photo was taken from (video uv: x, y, w, h)
+uniform vec2 uRenderShift; // how far the body has moved since (video uv)
 uniform vec2 uSize;
 uniform bool uMirror, uTakeOff, uGarmentOn, uHasMask, uHasTorso;
 uniform vec2 uMaskShift;
@@ -240,13 +241,20 @@ void main() {
         for (int i = 0; i < 4; i++) dt = min(dt, segDist(p, uTorso[i], uTorso[(i + 1) % 4]));
         behind = w * (1.0 - onBody) * cover * (1.0 - smoothstep(0.05, 0.065, dt / uSize.x));
       }
+      if (uHasRender && cover > 0.05) {
+        // Wearing an AI render, none of the old clothes belong next to the new garment: a sleeve cap
+        // of the old shirt sticking out past the arm's shape came through as a thin sliver.
+        float edgeDist;
+        vec4 near = garmentEdge(uv, edgeDist);
+        if (near.a > 0.0) behind = max(behind, w * cover * (1.0 - smoothstep(25.0, 45.0, edgeDist)));
+      }
     }
   }
   if (uHasRender && take + behind > 0.0) {
     // With an AI render of this person, what belongs where old clothes stick out from under the new
     // garment is in the render, at the same place in the camera frame: their arm where a long sleeve
     // was, the room where loose fabric was. Better than painted skin or a guessed background.
-    vec2 ruv = (vuv - uRenderCrop.xy) / uRenderCrop.zw;
+    vec2 ruv = (vuv - uRenderShift - uRenderCrop.xy) / uRenderCrop.zw;
     if (all(greaterThanEqual(ruv, vec2(0.0))) && all(lessThanEqual(ruv, vec2(1.0)))) {
       color = mix(color, texture(uRender, ruv).rgb, max(take, behind));
       take = 0.0;
@@ -348,6 +356,8 @@ export interface FrameInput {
   fill: [number, number, number];
   /** The camera's sensor noise (sigma, 0..1), for an AI render worn on the body. */
   grain?: number;
+  /** How far the body has moved (video px) since the photo of the AI render being worn. */
+  renderShift?: { x: number; y: number } | null;
   mirrored: boolean;
   takeOff: boolean;
   /** Show the body mask instead of the picture (developer view). */
@@ -601,6 +611,7 @@ export class MirrorRenderer {
     const rc = this.renderCrop;
     gl.uniform1i(u("uHasRender"), rc && this.fold === 0 ? 1 : 0);
     gl.uniform4f(u("uRenderCrop"), ...(rc ? ([rc.sx / vw, rc.sy / vh, rc.sw / vw, rc.sh / vh] as const) : ([0, 0, 1, 1] as const)));
+    gl.uniform2f(u("uRenderShift"), (f.renderShift?.x ?? 0) / vw, (f.renderShift?.y ?? 0) / vh);
     gl.uniform4f(u("uCrop"), ...crop);
     gl.uniform2f(u("uSize"), this.width, this.height);
     gl.uniform1i(u("uMirror"), f.mirrored ? 1 : 0);

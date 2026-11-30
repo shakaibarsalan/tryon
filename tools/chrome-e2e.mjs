@@ -64,6 +64,9 @@ const RENDER_TIMEOUT_MS = Number(opt("render-timeout", "900")) * 1000;
 const cpuThrottle = Number(opt("cpu-throttle", "1"));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A DevTools call that gives up after `ms`: a store tab that stops responding never answers a
+// screenshot, and the run hung there for good after a failed store.
+const within = (promise, ms) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms))]);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 // ------------------------------------------------------------------------------------------------
@@ -467,9 +470,9 @@ async function main() {
         if (store.category) await inPanel(`(() => { const s = document.getElementById('garment-category'); s.value = ${JSON.stringify(store.category)}; s.dispatchEvent(new Event('change')); return true; })()`);
         r.categoryUsed = await inPanel("document.getElementById('garment-category').value");
         if (r.garmentError) throw new Error(`garment failed: ${r.garmentError}`);
-        await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80 }, page).then((s) =>
+        await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80 }, page), 10_000).then((s) =>
           writeFileSync(join(outDir, `${slug(store.name)}-page.jpg`), Buffer.from(s.data, "base64")),
-        );
+        ).catch((e) => log(`${store.name}: no page screenshot (${e.message})`));
 
         if (setupOnly) {
           r.status = "ready";
@@ -499,9 +502,9 @@ async function main() {
             r.mirrorTab = await waitUntil(async () => tracking(await mirrorStatus(ms)), 90_000, "mirror tracking in its tab", 500);
             r.mirrorTabSeconds = Math.round((Date.now() - t1) / 1000);
             await sleep(1500);
-            await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, ms).then((s) =>
+            await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, ms), 10_000).then((s) =>
               writeFileSync(join(outDir, `${slug(store.name)}-mirror-tab.jpg`), Buffer.from(s.data, "base64")),
-            );
+            ).catch((e) => log(`${store.name}: no mirror tab screenshot (${e.message})`));
             await cdp.send("Target.closeTarget", { targetId: tab.targetId });
             await cdp.send("Target.activateTarget", { targetId: pageTarget.targetId });
             // The person clicked Allow in that tab; from now on the side panel can use the camera.
@@ -541,9 +544,9 @@ async function main() {
             r.mirrorFps = { fps: median(fps), body: body.length ? median(body) : undefined, samples: fps, bodySamples: body, lastStep: step, cpuThrottle };
             log(`${store.name}: mirror ${r.mirrorFps.fps} fps, body tracked ${r.mirrorFps.body ?? "?"}/s (medians), speed step ${step}${cpuThrottle > 1 ? `, CPU slowed ${cpuThrottle}x` : ""}`);
           }
-          await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, panel).then((s) =>
+          await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, panel), 10_000).then((s) =>
             writeFileSync(join(outDir, `${slug(store.name)}-mirror-panel.jpg`), Buffer.from(s.data, "base64")),
-          );
+          ).catch((e) => log(`${store.name}: no panel screenshot (${e.message})`));
           log(`${store.name}: live mirror tracking (${tab ? "tab, then " : ""}side panel)`);
           // A few frames over time, to see the garment move with the body.
           for (let i = 1; i <= 4; i++) {
@@ -606,6 +609,15 @@ async function main() {
             ).catch(() => "");
             r.mirrorFitted = !!fitted;
             await sleep(2500);
+            // Frame rate while the render is worn (the composite does the most work then).
+            const fittedFps = [];
+            for (let i = 0; i < 4; i++) {
+              await sleep(1000);
+              const m = /(\d+) fps/.exec(await inPanel("document.getElementById('mirror-fps')?.textContent || ''"));
+              if (m) fittedFps.push(Number(m[1]));
+            }
+            r.mirrorFittedFps = fittedFps;
+            if (fitted) log(`${store.name}: mirror ${fittedFps.join(", ")} fps wearing the AI render`);
             const png = flag("mirror-profile") ? await inPanel("globalThis.__mirrorGarment || ''") : "";
             if (png) writeFileSync(join(outDir, `${slug(store.name)}-fitted-cutout.png`), Buffer.from(png.split(",")[1], "base64"));
             if (png) {
@@ -622,7 +634,7 @@ async function main() {
           }
         }
         recorder?.mark(`done:${store.name}`);
-        await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, panel).then(
+        await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 85 }, panel), 10_000).then(
           (s) => writeFileSync(join(outDir, `${slug(store.name)}-panel.jpg`), Buffer.from(s.data, "base64")),
           () => {},
         );
@@ -632,11 +644,11 @@ async function main() {
         r.status = r.status ?? "failed";
         r.error = r.error ?? String(e.message ?? e);
         log(`${store.name}: FAILED ${r.error}`);
-        await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }, page).then(
+        await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }, page), 10_000).then(
           (s) => writeFileSync(join(outDir, `${slug(store.name)}-failed.jpg`), Buffer.from(s.data, "base64")),
           () => {},
         );
-        await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }, panel).then(
+        await within(cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }, panel), 10_000).then(
           (s) => writeFileSync(join(outDir, `${slug(store.name)}-panel-failed.jpg`), Buffer.from(s.data, "base64")),
           () => {},
         );
