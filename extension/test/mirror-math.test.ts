@@ -143,6 +143,23 @@ describe("flat-lay cut-out and anchors", () => {
     expect(alphaBox(alpha, W, H)).toEqual({ x0: 10, y0: 10, x1: 90, y1: 90 });
   });
 
+  it("finds a white shirt on an off-white backdrop, and peels off its shadow", () => {
+    // Pangaia's men's tee on its warm grey: bluish white, only 4-7 levels off the backdrop, with a
+    // soft shadow (the backdrop 5% darker) under the hem.
+    const bg = [236, 231, 227];
+    const white = image(W, H, bg, (x, y) => (tee(x, y) ? [232, 227, 234] : y > 90 && y <= 96 && x >= 30 && x <= 72 ? bg.map((c) => Math.round(c * 0.95)) : null));
+    const alpha = cutOutFlatLay(white, W, H);
+    expect(alphaBox(alpha, W, H)).toEqual({ x0: 10, y0: 10, x1: 90, y1: 90 }); // no shadow below the hem
+    expect(alpha[50 * W + 50]).toBe(255);
+    // One fixed loose tolerance (the old behaviour) lost the shirt with the backdrop.
+    expect(alphaBox(cutOutFlatLay(white, W, H, 34), W, H)).toBeNull();
+  });
+
+  it("keeps a neutral grey shirt that looks like a shadow", () => {
+    const grey = image(W, H, [250, 250, 250], (x, y) => (tee(x, y) ? [238, 238, 238] : null));
+    expect(alphaBox(cutOutFlatLay(grey, W, H), W, H)).toEqual({ x0: 10, y0: 10, x1: 90, y1: 90 });
+  });
+
   it("puts shoulders at torso width near the top, the wearer's left on the right of the photo", () => {
     const a = flatLayAnchors(cutOutFlatLay(rgba, W, H), W, H, "tops")!;
     expect(a.ls!.x).toBeGreaterThan(a.rs!.x);

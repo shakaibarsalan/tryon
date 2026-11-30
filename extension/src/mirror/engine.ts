@@ -35,6 +35,7 @@ import { InlineLane, WorkerLane, readMask, readPose, startWorker, type Lane, typ
 import { POSE_MODEL, POSE_SETTINGS, SEGMENT_MODEL } from "../lib/mirror/models";
 import { QUALITY_LEVELS, QualityGovernor } from "../lib/mirror/quality";
 import { AnchorTracker } from "../lib/mirror/track";
+import { MIN_CHEST, faceOval, planSnapshot } from "../lib/mirror/framing";
 import { buildMesh, deformMesh, type GarmentMesh } from "../lib/mirror/skin";
 import { ENGINE_GLOBAL, type MirrorEngine, type MirrorGarment, type MirrorSession, type MirrorStatus, type PreparedGarmentInfo } from "../lib/mirror/types";
 import { MirrorRenderer, type Capsule } from "./gl";
@@ -672,6 +673,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         arms: shapes.arms,
         torso: shapes.torso,
         core: shapes.core,
+        face: garment ? faceOval(lanes?.pose.latest, (p) => toCanvas(p, { width: videoW, height: videoH }, crop, false)) : null,
         skin,
         sceneLum,
         fill,
@@ -690,7 +692,9 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       // Until the tracker is ready (or if it failed) the status already says so.
       if (lanes && !broken) {
         if (garment) {
-          if (seen && positions) emit({ state: "tracking", message: "Move around: the garment follows you." });
+          // Sitting close to a laptop, a top has only a strip of chest to sit on: say how to fix that.
+          const close = garment.category !== "bottoms" && target.ls && target.rs && crop.sh - (target.ls.y + target.rs.y) / 2 < MIN_CHEST * Math.hypot(target.ls.x - target.rs.x, target.ls.y - target.rs.y);
+          if (seen && positions) emit({ state: "tracking", message: close ? "Sit back a little, so your chest shows." : "Move around: the garment follows you." });
           else emit({ state: "looking", message: garment.category === "bottoms" ? "Step back until your hips and knees are in view." : "Face the camera, with your shoulders in view." });
         } else if (!preparing) emit({ state: "tracking", message: "Pick a garment to see it on you." });
       }
@@ -754,8 +758,21 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       }
     },
     async snapshot() {
-      const enc = await encodeJpeg(video, LIMITS.personMaxSide, crop, { quality: 0.9 });
-      return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height };
+      // Waits up to 4 s for a frame the AI can dress (facing the camera, hands down, chest in view)
+      // and sends the part of the camera frame around the shoulders, not the mirror's narrow crop.
+      const category = garment?.category ?? "tops";
+      let problem = "Face the camera, so it can see you.";
+      for (const end = performance.now() + 4000; performance.now() < end; ) {
+        const fresh = lanes && performance.now() - lanes.pose.at < 400 ? lanes.pose.latest : null;
+        const plan = planSnapshot(fresh, videoW, videoH, category, crop);
+        if ("crop" in plan) {
+          const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
+          return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height };
+        }
+        problem = plan.problem;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(problem);
     },
     onStatus(cb) {
       listeners.add(cb);

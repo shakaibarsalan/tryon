@@ -202,10 +202,66 @@ export function toCanvas(
 /**
  * Background mask for a product photo without a person (flat-lay or ghost mannequin): pixels close
  * to the border colour that connect to the border. Returns alpha 0..255 per pixel (255 = garment).
+ *
+ * How close counts as backdrop depends on the photo. A loose tolerance swallows soft shadows and
+ * gradients, but a white shirt on an off-white backdrop can differ from it by only a few levels
+ * (Pangaia's men's tee: about 4-7, mostly in tint), and then the whole shirt goes with the backdrop.
+ * So, with no tolerance given, tolerances are tried from loose to tight, never tighter than the
+ * backdrop's own noise, and the first whose cut-out looks like a garment wins (see looksLikeGarment).
+ * A tight tolerance keeps the soft shadow the garment casts on the backdrop, so that is peeled off
+ * afterwards (see peelShadow).
  */
-export function cutOutFlatLay(rgba: Uint8ClampedArray, width: number, height: number, tolerance = 34): Uint8ClampedArray {
+export function cutOutFlatLay(rgba: Uint8ClampedArray, width: number, height: number, tolerance?: number): Uint8ClampedArray {
+  const border = borderColour(rgba, width, height);
+  if (tolerance !== undefined) return floodBackdrop(rgba, width, height, border.colour, tolerance);
+  let first: Uint8ClampedArray | null = null;
+  for (const t of FLAT_LAY_TOLERANCES) {
+    if (first && t < 2 + 4 * border.spread) break;
+    const alpha = floodBackdrop(rgba, width, height, border.colour, t);
+    first ??= alpha;
+    if (looksLikeGarment(alpha, width, height)) return t < FLAT_LAY_TOLERANCES[0]! ? peelShadow(rgba, alpha, width, height, border.colour) : alpha;
+  }
+  return first!;
+}
+
+/**
+ * Takes off the shadow a garment casts on the backdrop, from the outside in: pixels that are the
+ * backdrop's own colour made darker (every channel scaled alike), connected to the backdrop. Fabric
+ * keeps its own tint (Pangaia's white tee on its warm grey: channels 4.8% apart, its shadow 0.2%).
+ * When that would take most of the garment too (a neutral grey shirt on white), nothing is peeled.
+ */
+export function peelShadow(rgba: Uint8ClampedArray, alpha: Uint8ClampedArray, width: number, height: number, bg: [number, number, number]): Uint8ClampedArray {
   const n = width * height;
-  const bg = borderColour(rgba, width, height).colour;
+  const shadow = (i: number) => {
+    const r = rgba[i * 4]! / Math.max(1, bg[0]), g = rgba[i * 4 + 1]! / Math.max(1, bg[1]), b = rgba[i * 4 + 2]! / Math.max(1, bg[2]);
+    const mean = (r + g + b) / 3;
+    return Math.max(r, g, b) - Math.min(r, g, b) <= 0.015 && mean >= 0.8 && mean < 0.995;
+  };
+  const out = alpha.slice();
+  const queue = new Int32Array(n);
+  let tail = 0;
+  for (let i = 0; i < n; i++) if (!alpha[i]) queue[tail++] = i;
+  let head = 0, peeled = 0, kept = 0;
+  for (let i = 0; i < n; i++) if (alpha[i]) kept++;
+  while (head < tail) {
+    const i = queue[head++]!;
+    const x = i % width;
+    for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+      if (j >= 0 && j < n && out[j] && shadow(j)) {
+        out[j] = 0;
+        peeled++;
+        queue[tail++] = j;
+      }
+    }
+  }
+  return peeled > 0.3 * kept || !looksLikeGarment(out, width, height) ? alpha : out;
+}
+
+/** Tolerances cutOutFlatLay tries, loosest first. */
+export const FLAT_LAY_TOLERANCES = [34, 24, 16, 10, 6, 3];
+
+function floodBackdrop(rgba: Uint8ClampedArray, width: number, height: number, bg: [number, number, number], tolerance: number): Uint8ClampedArray {
+  const n = width * height;
   const near = (i: number) =>
     Math.abs(rgba[i * 4]! - bg[0]) + Math.abs(rgba[i * 4 + 1]! - bg[1]) + Math.abs(rgba[i * 4 + 2]! - bg[2]) <= tolerance * 3 &&
     Math.max(Math.abs(rgba[i * 4]! - bg[0]), Math.abs(rgba[i * 4 + 1]! - bg[1]), Math.abs(rgba[i * 4 + 2]! - bg[2])) <= tolerance * 1.6;
@@ -237,6 +293,44 @@ export function cutOutFlatLay(rgba: Uint8ClampedArray, width: number, height: nu
   const alpha = new Uint8ClampedArray(n);
   for (let i = 0; i < n; i++) alpha[i] = isBg[i] ? 0 : 255;
   return alpha;
+}
+
+/**
+ * True when a cut-out's biggest piece could be a garment: at least 3% of the photo, filling at
+ * least 40% of its own box (a shirt with sleeves fills 60-80%; what's left of a shirt that went
+ * with the backdrop is a scatter of seams, labels and shadows).
+ */
+export function looksLikeGarment(alpha: Uint8ClampedArray, width: number, height: number): boolean {
+  const n = width * height;
+  const seen = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let best = 0, box = 1;
+  for (let start = 0; start < n; start++) {
+    if (seen[start] || alpha[start]! < 128) continue;
+    let head = 0, tail = 0;
+    seen[start] = 1;
+    queue[tail++] = start;
+    let x0 = width, y0 = height, x1 = -1, y1 = -1;
+    while (head < tail) {
+      const i = queue[head++]!;
+      const x = i % width, y = (i - x) / width;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (const j of [x > 0 ? i - 1 : -1, x < width - 1 ? i + 1 : -1, i - width, i + width]) {
+        if (j >= 0 && j < n && !seen[j] && alpha[j]! >= 128) {
+          seen[j] = 1;
+          queue[tail++] = j;
+        }
+      }
+    }
+    if (tail > best) {
+      best = tail;
+      box = (x1 - x0 + 1) * (y1 - y0 + 1);
+    }
+  }
+  return best >= 0.03 * n && best >= 0.4 * box;
 }
 
 /**

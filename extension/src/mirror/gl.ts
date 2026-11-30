@@ -81,6 +81,8 @@ uniform int uArmN;
 uniform vec2 uTorso[4];
 uniform vec2 uCore[4];
 uniform bool uHasCore;
+uniform vec4 uFace;
+uniform bool uHasFace;
 uniform vec3 uSkin;
 uniform float uSceneLum;
 uniform vec2 uCenter;
@@ -139,6 +141,16 @@ float coreDist(vec2 p) {
     hi = max(hi, s);
   }
   return lo >= 0.0 || hi <= 0.0 ? -e : e;
+}
+// How surely this pixel is the face (mouth, chin, beard), 0..1: an oval from the pose's face points,
+// and near it whatever the segmenter calls face or hair (uClothes alpha). A collar never covers it,
+// however close to the camera someone sits.
+float faceIn(vec2 vuv, vec2 p) {
+  if (!uHasFace) return 0.0;
+  float r = length((p - uFace.xy) / uFace.zw);
+  float oval = 1.0 - smoothstep(0.8, 1.0, r);
+  float seen = uHasMask ? smoothstep(0.3, 0.7, texture(uClothes, vuv - uMaskShift).a) * (1.0 - smoothstep(1.3, 1.7, r)) : 0.0;
+  return max(oval, seen);
 }
 // How surely this pixel is a hand or forearm in front of the torso, 0..1: bare skin (uClothes blue)
 // inside a forearm capsule, inside the torso between its joints. Arms hanging at the sides are
@@ -244,6 +256,7 @@ void main() {
     float a = g.a;
     // A hand or forearm in front of the body stays in front of the garment's body (not its sleeves).
     if (uHasMask) a *= 1.0 - handInFront(vuv, p) * smoothstep(0.2, 0.4, torsoW / max(g.a, 1e-3));
+    a *= 1.0 - faceIn(vuv, p);
     color = mix(color, gc, a);
   }
   if (uDebug) {
@@ -290,7 +303,9 @@ export interface Capsule {
 
 /** MediaPipe "selfie multiclass" categories: background, body skin and clothes. */
 const BACKGROUND = 0;
+const HAIR = 1;
 const BODY_SKIN = 2;
+const FACE_SKIN = 3;
 const CLOTHES = 4;
 
 export interface FrameInput {
@@ -306,6 +321,8 @@ export interface FrameInput {
   torso: Pt[] | null;
   /** The torso between its joints, unwidened: where a forearm counts as a hand in front of the body. */
   core?: Pt[] | null;
+  /** Oval over the mouth, chin and beard (canvas px), kept in front of the garment. */
+  face?: { x: number; y: number; rx: number; ry: number } | null;
   skin: [number, number, number];
   sceneLum: number;
   fill: [number, number, number];
@@ -468,6 +485,7 @@ export class MirrorRenderer {
         this.clothes[4 * i] = c === CLOTHES ? 255 : 0;
         this.clothes[4 * i + 1] = c === BACKGROUND ? 0 : 255;
         this.clothes[4 * i + 2] = c === BODY_SKIN ? 255 : 0;
+        this.clothes[4 * i + 3] = c === HAIR || c === FACE_SKIN ? 255 : 0;
       }
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.activeTexture(gl.TEXTURE1);
@@ -565,6 +583,8 @@ export class MirrorRenderer {
     (f.core ?? []).slice(0, 4).forEach((q, i) => core.set([q.x, q.y], i * 2));
     gl.uniform2fv(u("uCore"), core);
     gl.uniform1i(u("uHasCore"), f.core && f.core.length === 4 ? 1 : 0);
+    gl.uniform4f(u("uFace"), f.face?.x ?? 0, f.face?.y ?? 0, Math.max(1, f.face?.rx ?? 1), Math.max(1, f.face?.ry ?? 1));
+    gl.uniform1i(u("uHasFace"), f.face ? 1 : 0);
     gl.uniform3f(u("uSkin"), ...f.skin);
     gl.uniform1f(u("uSceneLum"), Math.max(0.05, f.sceneLum));
     const c = f.torso && f.torso.length ? f.torso.reduce((s, q) => ({ x: s.x + q.x / f.torso!.length, y: s.y + q.y / f.torso!.length }), { x: 0, y: 0 }) : { x: this.width / 2, y: this.height / 2 };
