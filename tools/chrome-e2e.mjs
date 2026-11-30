@@ -549,6 +549,12 @@ async function main() {
             const data = await inPanel("document.getElementById('mirror-canvas').toDataURL('image/jpeg', 0.85)");
             writeFileSync(join(outDir, `${slug(store.name)}-mirror-${i}.jpg`), Buffer.from(data.split(",")[1], "base64"));
           }
+          if (flag("mirror-profile")) {
+            const points = await inPanel("JSON.stringify({ rest: globalThis.__mirrorRest, live: globalThis.__mirrorTrace?.poses.at(-1)?.raw, size: [globalThis.__mirrorTrace?.width, globalThis.__mirrorTrace?.height] })");
+            writeFileSync(join(outDir, `${slug(store.name)}-points.json`), points);
+            const png = await inPanel("globalThis.__mirrorGarment || ''");
+            if (png) writeFileSync(join(outDir, `${slug(store.name)}-cutout.png`), Buffer.from(png.split(",")[1], "base64"));
+          }
           if (mirrorOnly) {
             r.status = "mirror";
             await inPanel("document.getElementById('mirror-close').click(); true");
@@ -597,6 +603,11 @@ async function main() {
             await sleep(2500);
             const png = flag("mirror-profile") ? await inPanel("globalThis.__mirrorGarment || ''") : "";
             if (png) writeFileSync(join(outDir, `${slug(store.name)}-fitted-cutout.png`), Buffer.from(png.split(",")[1], "base64"));
+            if (png) {
+              // The cut-out's body points and the newest live ones, to see what the garment is pinned to.
+              const points = await inPanel("JSON.stringify({ rest: globalThis.__mirrorRest, live: globalThis.__mirrorTrace?.poses.at(-1)?.raw, size: [globalThis.__mirrorTrace?.width, globalThis.__mirrorTrace?.height] })");
+              writeFileSync(join(outDir, `${slug(store.name)}-fitted-points.json`), points);
+            }
             for (let i = 1; i <= 4; i++) {
               const data = await inPanel("document.getElementById('mirror-canvas').toDataURL('image/jpeg', 0.85)");
               writeFileSync(join(outDir, `${slug(store.name)}-mirror-fitted-${i}.jpg`), Buffer.from(data.split(",")[1], "base64"));

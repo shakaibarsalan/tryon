@@ -152,6 +152,42 @@ export function garmentTransform(category: MirrorCategory, source: Anchors, targ
   return fitAffine(src, dst);
 }
 
+/**
+ * Where the pose model puts the hips of an upright body, in shoulder widths: the middle of the hips
+ * this far below the middle of the shoulders, and the hips this far apart. Measured on MediaPipe's
+ * landmarks: 1.53 and 0.55 on a woman standing, and the model's own (unseen) guess for her seated
+ * at a laptop was 1.34 and 0.54. Men's broader shoulders give a smaller drop.
+ */
+export const HIP_GUESS = { drop: 1.45, width: 0.55 };
+
+/**
+ * Someone sitting at a laptop shows head to chest or waist, with the hips below the picture. For a top
+ * the shoulders are enough: missing hips are put where an upright body has them, straight down from
+ * the shoulder line (tilting with it), so the garment, the torso outline and the take-off of the old
+ * clothes still work. A hip in view is kept, and a single one gets its partner mirrored across the body.
+ */
+export function withHips(a: Anchors, guess = HIP_GUESS): Anchors {
+  if ((a.lh && a.rh) || !a.ls || !a.rs) return a;
+  const w = dist(a.ls, a.rs);
+  if (w < 1) return a;
+  let down = { x: -(a.rs.y - a.ls.y) / w, y: (a.rs.x - a.ls.x) / w };
+  if (down.y < 0) down = { x: -down.x, y: -down.y };
+  const c = mid(a.ls, a.rs);
+  const seen = a.lh ?? a.rh;
+  if (seen) {
+    // Mirror the hip in view across the line down the middle of the body.
+    const along = (seen.x - c.x) * down.x + (seen.y - c.y) * down.y;
+    const foot = { x: c.x + down.x * along, y: c.y + down.y * along };
+    const other = { x: 2 * foot.x - seen.x, y: 2 * foot.y - seen.y };
+    return a.lh ? { ...a, rh: other } : { ...a, lh: other };
+  }
+  // Left hip on the left shoulder's side.
+  const across = { x: (a.ls.x - a.rs.x) / w, y: (a.ls.y - a.rs.y) / w };
+  const hip = { x: c.x + down.x * w * guess.drop, y: c.y + down.y * w * guess.drop };
+  const half = (w * guess.width) / 2;
+  return { ...a, lh: { x: hip.x + across.x * half, y: hip.y + across.y * half }, rh: { x: hip.x - across.x * half, y: hip.y - across.y * half } };
+}
+
 /** Pose landmark (normalised 0..1) to canvas pixels for a crop of the video, optionally mirrored. */
 export function toCanvas(
   lm: { x: number; y: number },

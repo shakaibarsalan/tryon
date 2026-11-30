@@ -1,11 +1,13 @@
 """Makes a fake webcam video (Y4M) from a still photo, for Chrome's --use-file-for-fake-video-capture.
 
-    python tools/fake-camera.py extension/dev/samples/model.jpg ~/.cache/tryon-e2e/camera.y4m [--speed 3] [--noise 4]
+    python tools/fake-camera.py extension/dev/samples/model.jpg ~/.cache/tryon-e2e/camera.y4m [--speed 3] [--noise 4] [--seated]
 
 The person sways, leans and steps closer, so the live mirror has motion to track. --speed 3 moves
 three times as fast (a sway every 2.7 s, up to about 210 px/s), closer to a person turning in front
 of a mirror; --speed 0 stands still. --noise 4 adds a webcam's sensor noise (sigma, out of 255):
-identical frames give the pose model nothing to jitter on, which flatters any smoothing. Use only
+identical frames give the pose model nothing to jitter on, which flatters any smoothing. --seated
+frames the person as a laptop camera sees someone sitting at it: head to chest fills the picture,
+hips out of view. Use only
 AI-generated photos here (the repo's samples are made with FLUX.1-schnell), never a real person's.
 Needs numpy and Pillow.
 """
@@ -19,9 +21,15 @@ from PIL import Image
 W, H, FPS, SECONDS = 960, 720, 30, 8
 
 
-def main(src: str, out: str, speed: int = 1, noise: float = 0.0) -> None:
+def main(src: str, out: str, speed: int = 1, noise: float = 0.0, seated: bool = False) -> None:
     rng = np.random.default_rng(7)
     photo = Image.open(src).convert("RGB")
+    if seated:
+        # The top 47% of a full-length photo, from the head to just above the hips, at the frame's shape.
+        ch = int(photo.height * 0.47)
+        cw = min(photo.width, int(ch * W / H))
+        x0 = (photo.width - cw) // 2
+        photo = photo.crop((x0, 0, x0 + cw, ch))
     corner = np.array(photo.crop((0, 0, 16, 16))).reshape(-1, 3).mean(axis=0)
     bg = tuple(int(c) for c in corner)
     # Feathered edges, so the pasted photo blends into the backdrop as it moves.
@@ -44,8 +52,14 @@ def main(src: str, out: str, speed: int = 1, noise: float = 0.0) -> None:
             w = int(photo.width * h / photo.height)
             person = photo.resize((w, h), Image.BILINEAR).rotate(angle, resample=Image.BILINEAR, expand=True, fillcolor=bg)
             mask = photo_mask.resize((w, h), Image.BILINEAR).rotate(angle, resample=Image.BILINEAR, expand=True, fillcolor=0)
-            frame = Image.new("RGB", (W, H), bg)
-            frame.paste(person, (int(W / 2 - person.width / 2 + dx), int(H - person.height * 0.98)), mask)
+            if seated:
+                # Fills the picture: shifts and tilts a little, as someone does in a chair.
+                big = photo.resize((int(W * 1.08), int(H * 1.08)), Image.BILINEAR).rotate(angle / 2, resample=Image.BILINEAR, fillcolor=bg)
+                ox = int((big.width - W) / 2 + dx / 3)
+                frame = big.crop((ox, big.height - H, ox + W, big.height))
+            else:
+                frame = Image.new("RGB", (W, H), bg)
+                frame.paste(person, (int(W / 2 - person.width / 2 + dx), int(H - person.height * 0.98)), mask)
             if noise > 0:
                 grainy = np.asarray(frame, dtype=np.float32) + rng.normal(0, noise, (H, W, 3))
                 frame = Image.fromarray(np.clip(grainy, 0, 255).astype(np.uint8))
@@ -62,10 +76,13 @@ def main(src: str, out: str, speed: int = 1, noise: float = 0.0) -> None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    seated = "--seated" in args
+    if seated:
+        args.remove("--seated")
     opts = {"--speed": 1.0, "--noise": 0.0}
     for name in opts:
         if name in args:
             i = args.index(name)
             opts[name] = float(args[i + 1])
             del args[i : i + 2]
-    main(args[0], args[1], int(opts["--speed"]), opts["--noise"])
+    main(args[0], args[1], int(opts["--speed"]), opts["--noise"], seated)

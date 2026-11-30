@@ -10,8 +10,8 @@ Apple Silicon notes:
   * DWPose (ONNX) and the human parser run on the CPU unless the device is CUDA, as upstream does.
 
 Before rendering, the person photo is checked with the pose detector already in the pipeline:
-exactly one person, and enough of the body for the garment (hips for tops, knees for dresses and
-bottoms). `garment_photo_type: "auto"` becomes "model" when a person is found in the garment
+exactly one person, and enough of the body for the garment (shoulders for tops, so someone sitting
+at a laptop with their hips out of view can try one on; hips and knees for dresses and bottoms). `garment_photo_type: "auto"` becomes "model" when a person is found in the garment
 photo and "flat-lay" otherwise.
 """
 
@@ -35,12 +35,12 @@ KNEES = (13, 14)
 VISIBLE = 0.3  # upstream KEYPOINT_VISIBILITY_THRESHOLD
 
 NEEDS = {
-    "tops": [("shoulders", SHOULDERS), ("hips", HIPS)],
+    "tops": [("shoulders", SHOULDERS)],
     "bottoms": [("hips", HIPS), ("knees", KNEES)],
     "one-pieces": [("shoulders", SHOULDERS), ("hips", HIPS), ("knees", KNEES)],
 }
 HINT = {
-    "tops": "Use a photo that shows you from the head down to at least your hips.",
+    "tops": "Use a photo that shows you from the head down to at least your chest.",
     "bottoms": "Use a photo that shows you from the waist down to at least your knees.",
     "one-pieces": "Use a photo that shows you from the head down to at least your knees.",
 }

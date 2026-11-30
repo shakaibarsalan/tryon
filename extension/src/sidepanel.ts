@@ -464,21 +464,29 @@ function closeMirror(): void {
 const fittedRenders = new Map<string, string>();
 const fittedKey = (garmentId: string, category: string) => `${garmentId}|${category}`;
 
-async function syncMirrorGarment(): Promise<void> {
-  if (!mirror) return;
+/** Puts the picked garment (or its AI render of you) on the mirror. False when it couldn't be shown. */
+async function syncMirrorGarment(): Promise<boolean> {
+  if (!mirror) return false;
   const g = ui.garment;
   if (!g || g.status !== "ready" || !g.dataUrl) {
     await mirror.setGarment(null);
-    return;
+    return false;
   }
   const category = mirrorCategory(selectedCategory(), g.categoryGuess);
-  const render = fittedRenders.get(fittedKey(g.id, category));
+  const key = fittedKey(g.id, category);
+  const render = fittedRenders.get(key);
+  const product = { dataUrl: g.dataUrl, category, long: isLongTop(g.title) };
   try {
-    await mirror.setGarment(
-      render ? { dataUrl: render, category, long: isLongTop(g.title), fitted: true } : { dataUrl: g.dataUrl, category, long: isLongTop(g.title) },
-    );
+    await mirror.setGarment(render ? { ...product, dataUrl: render, fitted: true } : product);
+    return true;
   } catch (e) {
+    if (render) {
+      // The render can't be worn live: forget it and keep the product photo on, rather than whatever was there.
+      fittedRenders.delete(key);
+      await mirror.setGarment(product).catch(() => undefined);
+    }
     setText("mirror-status", `This garment can't be shown live: ${errorText(e)}`);
+    return false;
   }
 }
 
@@ -549,8 +557,8 @@ async function makeItReal(): Promise<void> {
     if (done && !done.preview) {
       fittedRenders.set(fittedKey(g.id, category), done.record.resultDataUrl);
       if (mirror === session && ui.garment?.id === g.id) {
-        await syncMirrorGarment();
-        toast("The mirror now shows the AI version on you. Move around: it follows you.", 6000);
+        if (await syncMirrorGarment()) toast("The mirror now shows the AI version on you. Move around: it follows you.", 6000);
+        else toast("Your AI try-on is ready below, but the mirror couldn't wear it live.", 6000);
       }
     }
   } catch (e) {

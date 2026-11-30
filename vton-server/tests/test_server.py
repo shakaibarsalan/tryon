@@ -90,14 +90,21 @@ class BodyCheckTests(unittest.TestCase):
     def test_small_background_person_is_ignored(self):
         self.assertIsNone(body_problem("tops", [person(area=10_000), person(area=500)]))
 
-    def test_head_and_shoulders_photo(self):
+    def test_seated_at_a_laptop(self):
         scores = [0.9] * 17
-        for i in (11, 12, 13, 14, 15, 16):  # hips, knees, ankles hidden
+        for i in (11, 12, 13, 14, 15, 16):  # hips, knees, ankles below the picture
             scores[i] = 0.05
-        self.assertIn("hips", body_problem("tops", [person(scores)]).message)
+        self.assertIsNone(body_problem("tops", [person(scores)]))
         dress = body_problem("one-pieces", [person(scores)])
         self.assertIn("hips and knees", dress.message)
         self.assertIn("down to at least your knees", dress.message)
+
+    def test_top_needs_shoulders(self):
+        scores = [0.9] * 17
+        scores[5] = scores[6] = 0.1  # both shoulders hidden
+        err = body_problem("tops", [person(scores)])
+        self.assertIn("shoulders", err.message)
+        self.assertIn("down to at least your chest", err.message)
 
     def test_one_side_is_enough(self):
         scores = [0.9] * 17

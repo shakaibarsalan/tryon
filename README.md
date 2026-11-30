@@ -42,12 +42,12 @@ A recording of the live mirror and an AI render made on the Mac, in the extensio
 
 On the device, for every camera frame:
 
-1. MediaPipe's pose model finds shoulders, elbows, wrists, hips, knees and ankles, and its segmenter labels skin, hair, clothes and background. Both run in Web Workers, so a slow model never holds up the picture (see [below](#on-slower-laptops-and-phones)).
+1. MediaPipe's pose model finds shoulders, elbows, wrists, hips, knees and ankles, and its segmenter labels skin, hair, clothes and background. Both run in Web Workers, so a slow model never holds up the picture (see [below](#on-slower-laptops-and-phones)). Sitting at a laptop, your hips are usually below the picture: for a top or a dress, your shoulders are enough, and the hips are placed where an upright body has them.
 2. The garment was cut out of its product photo once when you picked it: with the clothes segmenter when a model wears it (a regular top stops near the hips, so same-colour shorts don't come along; kurtas and tunics keep their length), or by removing the plain background when it's laid flat.
 3. The cut-out is a mesh skinned to the body. Each point of it is tied to the torso and the nearest limb bones, so sleeves bend with your elbows and wrists and a skirt follows your legs.
 4. WebGL draws the frame. Your own clothes that the new garment replaces (picked out by colour, so a new top doesn't take your jeans) become skin on your body and the room behind loose fabric. Small gaps are covered by the garment's edge. Your hands stay in front of the garment when they're across your body.
 
-"Make it real" saves the current frame as your photo and makes the AI try-on from it (82 s for a Gymshark tee on the M1 Pro). The mirror stays open, tracking only your body while the AI has the GPU, and then wears the render instead of the product photo. The AI has already fitted the garment to your body, light and pose, so the sleeves, folds and length look worn rather than pasted on, and the product photo's own problems (an angled pose, hair over a shoulder, a light shirt on a white backdrop) stop mattering. It is still that one picture moving with you: turn sideways and it stays a front view.
+"Make it real" saves the current frame as your photo and makes the AI try-on from it (82 s for a Gymshark tee on the M1 Pro). The mirror stays open, tracking only your body while the AI has the GPU, and then wears the render instead of the product photo. The AI has already fitted the garment to your body, light and pose, so the sleeves, folds and length look worn rather than pasted on, and the product photo's own problems (an angled pose, hair over a shoulder, a light shirt on a white backdrop) stop mattering. It is still that one picture moving with you: turn sideways and it stays a front view. Seated, with the AI sample model cut off above the hips as a laptop camera sees someone in a chair, the product-photo garment came out bent (Gymshark's photo shows its model turned sideways) and the AI render looked worn.
 
 It is still a moving cut-out of the product photo, so it shows the garment from the front only, without cloth physics. See [Limitations](#limitations).
 
@@ -80,7 +80,7 @@ Measured on a MacBook Pro M1 Pro, 32 GB, for one render of the sample model:
 | float16, 10 steps, guidance 1.5 | 167 s |
 | In the extension, from "Try it on" to the result, on six live stores | 118-132 s |
 
-Guidance 1.0 skips the model's second pass, which halves the time. On the sample garments it looked as good. Before rendering, the server checks the photo shows one person and enough of the body for the garment (hips for tops, knees for dresses), and answers with a clear message if not.
+Guidance 1.0 skips the model's second pass, which halves the time. On the sample garments it looked as good. Before rendering, the server checks the photo shows one person and enough of the body for the garment (shoulders for tops, so a photo of you sitting at a laptop works; hips and knees for dresses), and answers with a clear message if not.
 
 ## How it works
 

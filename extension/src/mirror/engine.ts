@@ -25,6 +25,7 @@ import {
   sleeveJoints,
   toCanvas,
   topHemRow,
+  withHips,
   type AnchorKey,
   type Anchors,
   type MirrorCategory,
@@ -232,12 +233,15 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
   const pixels = ctx.getImageData(0, 0, w, h);
 
   const lm = m.image.detect(work).landmarks[0];
-  const body = anchorsFrom(lm, (p) => ({ x: p.x * w, y: p.y * h }));
-  const onModel = g.category === "bottoms" ? !!(body.lh && body.rh) : !!(body.ls && body.rs && (body.lh || body.rh));
+  const seen = anchorsFrom(lm, (p) => ({ x: p.x * w, y: p.y * h }));
+  // A top needs only the shoulders: a photo cut off above the hips (a close crop, or an AI render of
+  // someone sitting at a laptop) gets its hips guessed. A dress still needs a hip in the photo.
+  const onModel = g.category === "bottoms" ? !!(seen.lh && seen.rh) : !!(seen.ls && seen.rs && (g.category === "tops" || seen.lh || seen.rh));
+  const body = g.category === "bottoms" ? seen : withHips(seen);
 
   let alpha: Uint8ClampedArray;
   let anchors: Anchors | null;
-  if (g.fitted && !onModel) throw new Error("The AI render doesn't show the whole upper body");
+  if (g.fitted && !onModel) throw new Error("The AI render doesn't show your shoulders");
   if (onModel) {
     const seg = m.segmenter.segment(work);
     const mask = seg.confidenceMasks?.[CLOTHES]?.getAsFloat32Array();
@@ -411,7 +415,8 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   // gets the average milliseconds per stage, a number in globalThis.__mirrorLevel pins the speed step,
   // and globalThis.__mirrorSync = true also waits for the GPU after each frame (slows the mirror down).
   // globalThis.__mirrorTrace keeps the last minute of body points and frame times, to replay smoothing
-  // and prediction offline (lib/mirror/track.ts), and globalThis.__mirrorGarment the garment cut-out.
+  // and prediction offline (lib/mirror/track.ts), globalThis.__mirrorGarment the garment cut-out and
+  // __mirrorRest its body points.
   const profile = /mirror-profile/.test(location.hash);
   const dev = globalThis as unknown as {
     __mirrorProfile?: Record<string, number>;
@@ -420,6 +425,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
     __mirrorTrace?: { width: number; height: number; frames: number[]; poses: { at: number; recv: number; raw: Anchors }[] };
     /** The garment cut-out, as drawn on the body (PNG data URL). */
     __mirrorGarment?: string;
+    __mirrorRest?: Anchors;
   };
   const trace = profile ? { width: 0, height: 0, frames: [] as number[], poses: [] as { at: number; recv: number; raw: Anchors }[] } : null;
   if (trace) dev.__mirrorTrace = trace;
@@ -629,8 +635,10 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
           maskH = m.height;
         }
       }
-      // Where the body is now: the newest answer is for a frame taken a little earlier.
+      // Where the body is now: the newest answer is for a frame taken a little earlier. Sitting at a
+      // laptop, the hips are usually out of view: for a top or a dress they're guessed from the shoulders.
       target = tracker.at(now);
+      if (garment?.category !== "bottoms") target = withHips(target);
       const centre = torsoCentre(target);
       if (centre) drawn.push({ t: now, ...centre });
       while (drawn.length && drawn[0]!.t < now - 1000) drawn.shift();
@@ -683,7 +691,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       if (lanes && !broken) {
         if (garment) {
           if (seen && positions) emit({ state: "tracking", message: "Move around: the garment follows you." });
-          else emit({ state: "looking", message: "Step back until your shoulders and hips are in view." });
+          else emit({ state: "looking", message: garment.category === "bottoms" ? "Step back until your hips and knees are in view." : "Face the camera, with your shoulders in view." });
         } else if (!preparing) emit({ state: "tracking", message: "Pick a garment to see it on you." });
       }
     }
@@ -735,7 +743,10 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         garment = prepared;
         positions = null;
         renderer.setGarment(prepared.canvas, prepared.mesh);
-        if (profile) dev.__mirrorGarment = prepared.canvas.toDataURL("image/png");
+        if (profile) {
+          dev.__mirrorGarment = prepared.canvas.toDataURL("image/png");
+          dev.__mirrorRest = prepared.anchors;
+        }
         if (!lanes && !broken) emit({ state: "loading", message: "Loading the body tracker…" });
         return prepared.info;
       } finally {

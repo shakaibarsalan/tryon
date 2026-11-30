@@ -16,6 +16,8 @@ import {
   type Pt,
   closeGaps,
   defringe,
+  HIP_GUESS,
+  withHips,
 } from "../src/lib/mirror/math";
 
 const close = (p: Pt, q: Pt, eps = 1e-6) => {
@@ -63,6 +65,36 @@ describe("garmentTransform", () => {
   it("needs the first pair on both sides", () => {
     expect(garmentTransform("tops", source, { lh: { x: 1, y: 1 }, rh: { x: 5, y: 1 } })).toBeNull();
     expect(garmentTransform("bottoms", source, { lh: { x: 1, y: 1 }, rh: { x: 5, y: 1 } })).toBeNull(); // no knees on the garment
+  });
+});
+
+describe("withHips (sitting at a laptop)", () => {
+  it("puts missing hips below the shoulders, on the same sides", () => {
+    const a = withHips({ ls: { x: 300, y: 100 }, rs: { x: 100, y: 100 } });
+    // Shoulders 200 px apart: hips 1.45 widths down, 0.55 widths apart.
+    close(a.lh!, { x: 200 + 100 * HIP_GUESS.width, y: 100 + 200 * HIP_GUESS.drop });
+    close(a.rh!, { x: 200 - 100 * HIP_GUESS.width, y: 100 + 200 * HIP_GUESS.drop });
+  });
+
+  it("tilts with the shoulders", () => {
+    // Shoulders along a 45-degree line: "down" is perpendicular to it, still pointing down the picture.
+    const a = withHips({ ls: { x: 100, y: 100 }, rs: { x: 0, y: 0 } });
+    const c = { x: (a.lh!.x + a.rh!.x) / 2, y: (a.lh!.y + a.rh!.y) / 2 };
+    const w = Math.SQRT2 * 100;
+    close(c, { x: 50 - (w * HIP_GUESS.drop) / Math.SQRT2, y: 50 + (w * HIP_GUESS.drop) / Math.SQRT2 });
+  });
+
+  it("keeps hips in view and mirrors a lone one across the body", () => {
+    const both: Anchors = { ls: { x: 300, y: 100 }, rs: { x: 100, y: 100 }, lh: { x: 260, y: 380 }, rh: { x: 150, y: 390 } };
+    expect(withHips(both)).toBe(both);
+    const one = withHips({ ls: { x: 300, y: 100 }, rs: { x: 100, y: 100 }, lh: { x: 260, y: 380 } });
+    close(one.lh!, { x: 260, y: 380 });
+    close(one.rh!, { x: 140, y: 380 });
+  });
+
+  it("leaves a body without both shoulders alone", () => {
+    const a: Anchors = { ls: { x: 300, y: 100 } };
+    expect(withHips(a)).toBe(a);
   });
 });
 
