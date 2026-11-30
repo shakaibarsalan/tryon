@@ -35,6 +35,7 @@ async function applyGarment(g: GarmentState | undefined): Promise<void> {
       dataUrl: g.dataUrl,
       category: mirrorCategory($<HTMLSelectElement>("mirror-category").value, g.categoryGuess),
       long: isLongTop(g.title),
+      waitHint: "Your camera works. Close this tab and press “Make it real” in the fitting room to see yourself in it.",
     });
   } catch (e) {
     status(`This garment can't be shown live: ${errorText(e)}`);

@@ -13,6 +13,14 @@ export interface MirrorGarment {
    * product photo: it already fits their body, light and pose, so it is drawn as it is, not widened.
    */
   fitted?: boolean;
+  /**
+   * Draw the product photo itself on the body. Off by default: on a real person a warped product
+   * photo looks flat and pasted on (tested on the owner standing and seated), so the mirror shows the
+   * camera alone until an AI render of the person (`fitted`) is ready. #mirror-preview turns it on.
+   */
+  preview?: boolean;
+  /** What the status says while the garment waits for its AI render (not drawn yet). */
+  waitHint?: string;
 }
 
 export interface PreparedGarmentInfo {
@@ -38,8 +46,11 @@ export interface MirrorStatus {
 export interface MirrorSession {
   /** Cuts the garment out of its photo and starts drawing it on the body. null clears it. */
   setGarment(g: MirrorGarment | null): Promise<PreparedGarmentInfo | null>;
-  /** The current camera frame, unmirrored, cropped to 3:4, without the garment (for an AI photo). */
-  snapshot(): Promise<{ dataUrl: string; width: number; height: number }>;
+  /**
+   * A camera frame for an AI photo, without the garment: waits up to 4 s for one the AI can dress (see
+   * lib/mirror/framing.ts) and crops it around the shoulders. Rejects with what to change otherwise.
+   */
+  snapshot(category?: MirrorCategory): Promise<{ dataUrl: string; width: number; height: number }>;
   onStatus(cb: (s: MirrorStatus) => void): void;
   /** While an AI render runs on this computer: body tracking only, so the GPU is free for the render. */
   setLight(on: boolean): void;

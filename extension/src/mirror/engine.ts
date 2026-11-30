@@ -45,6 +45,7 @@ const VISIBLE = 0.5;
 /** Garment photos are worked on at this size; plenty for an overlay. */
 const WORK_SIDE = 720;
 /** MediaPipe "selfie multiclass" categories: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 others. */
+const BODY_SKIN = 2;
 const CLOTHES = 4;
 /**
  * The garment is drawn a little larger than the body points, to cover the clothes underneath. A
@@ -246,11 +247,29 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
   if (onModel) {
     const seg = m.segmenter.segment(work);
     const mask = seg.confidenceMasks?.[CLOTHES]?.getAsFloat32Array();
+    const skinMask = g.fitted ? seg.confidenceMasks?.[BODY_SKIN]?.getAsFloat32Array() : undefined;
     seg.close();
     if (!mask || mask.length !== w * h) throw new Error("The clothes segmenter returned no mask");
     // Confidence to alpha with a short ramp: crisp, slightly soft edges.
+    const ramp = (c: number) => Math.max(0, Math.min(1, (c - 0.35) / 0.3)) * 255;
     const clothes = new Uint8ClampedArray(w * h);
-    for (let i = 0; i < mask.length; i++) clothes[i] = Math.max(0, Math.min(1, (mask[i]! - 0.35) / 0.3)) * 255;
+    for (let i = 0; i < mask.length; i++) clothes[i] = ramp(mask[i]!);
+    // What the mirror shows. An AI render of the person also shows their arms and neck as the new
+    // garment leaves them (bare forearms under a tee, a bare neck above its collar): those come along,
+    // so the old long sleeves and collar don't show around the garment. Not the hands, which move on
+    // their own: skin within a hand's reach of a wrist stays the live camera's.
+    const wear = clothes.slice();
+    if (skinMask && skinMask.length === w * h) {
+      const sw = seen.ls && seen.rs ? Math.hypot(seen.ls.x - seen.rs.x, seen.ls.y - seen.rs.y) : 0;
+      const hands = [seen.lw, seen.rw].filter((p): p is Pt => !!p);
+      for (let i = 0; i < skinMask.length; i++) {
+        const v = ramp(skinMask[i]!);
+        if (v <= wear[i]!) continue;
+        const x = i % w, y = (i - x) / w;
+        if (hands.some((p) => Math.hypot(p.x - x, p.y - y) < 0.3 * sw)) continue;
+        wear[i] = v;
+      }
+    }
 
     const shoulderY = avg(body.ls?.y, body.rs?.y) ?? 0;
     const hipY = avg(body.lh?.y, body.rh?.y) ?? h * 0.55;
@@ -288,7 +307,7 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
       for (let x = Math.max(0, Math.floor(left)); x < Math.min(w, Math.ceil(right)); x++) {
         const i = y * w + x;
         if (plain && Math.abs(pixels.data[i * 4]! - br) + Math.abs(pixels.data[i * 4 + 1]! - bg) + Math.abs(pixels.data[i * 4 + 2]! - bb) < 45) continue;
-        alpha[i] = clothes[i]! * fade;
+        alpha[i] = wear[i]! * fade;
       }
     }
     alpha = keepMainBlobs(alpha, w, h, 0.15);
@@ -563,6 +582,11 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   // is moved by how far the body went since its frame, or the old clothes come off where the body was.
   const drawn: { t: number; x: number; y: number }[] = [];
   let garment: PreparedGarment | null = null;
+  // A picked garment that isn't drawn: it waits for its AI render (see MirrorGarment.preview).
+  let waiting: { category: MirrorCategory; hint: string } | null = null;
+  const previewAll = /mirror-preview/.test(location.hash);
+  // The part of the camera frame the last snapshot sent to the AI: its render lines up with it.
+  let lastSnap: CropPlan | null = null;
   let garmentToken = 0;
   let preparing = false;
   let stopped = false;
@@ -691,11 +715,16 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       }
       // Until the tracker is ready (or if it failed) the status already says so.
       if (lanes && !broken) {
+        const category = garment?.category ?? waiting?.category;
+        // Sitting close to a laptop, a top has only a strip of chest to sit on: say how to fix that.
+        const close = category !== "bottoms" && target.ls && target.rs && crop.sh - (target.ls.y + target.rs.y) / 2 < MIN_CHEST * Math.hypot(target.ls.x - target.rs.x, target.ls.y - target.rs.y);
+        const lost = category === "bottoms" ? "Step back until your hips and knees are in view." : "Face the camera, with your shoulders in view.";
         if (garment) {
-          // Sitting close to a laptop, a top has only a strip of chest to sit on: say how to fix that.
-          const close = garment.category !== "bottoms" && target.ls && target.rs && crop.sh - (target.ls.y + target.rs.y) / 2 < MIN_CHEST * Math.hypot(target.ls.x - target.rs.x, target.ls.y - target.rs.y);
           if (seen && positions) emit({ state: "tracking", message: close ? "Sit back a little, so your chest shows." : "Move around: the garment follows you." });
-          else emit({ state: "looking", message: garment.category === "bottoms" ? "Step back until your hips and knees are in view." : "Face the camera, with your shoulders in view." });
+          else emit({ state: "looking", message: lost });
+        } else if (waiting && !preparing) {
+          if (seen && (target.ls || target.lh)) emit({ state: "tracking", message: close ? "Sit back a little, so your chest shows." : waiting.hint });
+          else emit({ state: "looking", message: lost });
         } else if (!preparing) emit({ state: "tracking", message: "Pick a garment to see it on you." });
       }
     }
@@ -730,12 +759,15 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   return {
     async setGarment(g) {
       const token = ++garmentToken;
-      if (!g) {
+      if (!g || (!g.fitted && !g.preview && !previewAll)) {
         garment = null;
+        waiting = g ? { category: g.category, hint: g.waitHint ?? "Press “Make it real” to see yourself in it, live." } : null;
         preparing = false;
         renderer.setGarment(null, null);
+        renderer.setRender(null, null);
         return null;
       }
+      waiting = null;
       // From here until the garment is on, the status says what's happening, not "Pick a garment".
       preparing = true;
       try {
@@ -746,7 +778,13 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         if (token !== garmentToken) return prepared.info;
         garment = prepared;
         positions = null;
-        renderer.setGarment(prepared.canvas, prepared.mesh);
+        renderer.setGarment(prepared.canvas, prepared.mesh, !!g.fitted);
+        // The render as a whole lines up with the frame it was made from (same shape): it fills in
+        // where the old clothes stick out from under the new garment.
+        const render = g.fitted && lastSnap ? await loadImage(g.dataUrl).catch(() => null) : null;
+        if (token !== garmentToken) return prepared.info;
+        const fits = render && lastSnap && Math.abs(render.naturalWidth / render.naturalHeight - lastSnap.sw / lastSnap.sh) < 0.03;
+        renderer.setRender(fits ? render : null, fits ? lastSnap : null);
         if (profile) {
           dev.__mirrorGarment = prepared.canvas.toDataURL("image/png");
           dev.__mirrorRest = prepared.anchors;
@@ -757,15 +795,16 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         if (token === garmentToken) preparing = false;
       }
     },
-    async snapshot() {
+    async snapshot(wanted) {
       // Waits up to 4 s for a frame the AI can dress (facing the camera, hands down, chest in view)
       // and sends the part of the camera frame around the shoulders, not the mirror's narrow crop.
-      const category = garment?.category ?? "tops";
+      const category = wanted ?? garment?.category ?? waiting?.category ?? "tops";
       let problem = "Face the camera, so it can see you.";
       for (const end = performance.now() + 4000; performance.now() < end; ) {
         const fresh = lanes && performance.now() - lanes.pose.at < 400 ? lanes.pose.latest : null;
         const plan = planSnapshot(fresh, videoW, videoH, category, crop);
         if ("crop" in plan) {
+          lastSnap = plan.crop;
           const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
           return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height };
         }

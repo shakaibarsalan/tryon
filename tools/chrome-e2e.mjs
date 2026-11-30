@@ -486,7 +486,9 @@ async function main() {
           await inPanel("document.getElementById('mirror-btn').click(); true");
           await sleep(2000);
           const mirrorStatus = (s) => evaluate(cdp, s, "document.getElementById('mirror-status')?.textContent || ''");
-          const tracking = (text) => (/follows you/.test(text) ? text : undefined);
+          // Tracking: the garment drawn on the body, or (until its AI render is made) the body found and
+          // the hint to make it real; in the tab, which has no such button, that the camera works.
+          const tracking = (text) => (/follows you|Make it real|camera works/.test(text) ? text : undefined);
           const tab = (await targets()).find((t) => t.url.startsWith(`chrome-extension://${extId}/mirror.html`));
           if (tab) {
             const { sessionId: ms } = await cdp.send("Target.attachToTarget", { targetId: tab.targetId, flatten: true });

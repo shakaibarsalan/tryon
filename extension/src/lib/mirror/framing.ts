@@ -28,8 +28,7 @@ function at(lm: Landmark[], i: number, w: number, h: number): { x: number; y: nu
 
 /**
  * Checks the newest pose (normalised landmarks of the whole camera frame) and plans the crop to send:
- * the full height, centred on the shoulders, at least portrait 3:4 and wide enough for both shoulders
- * and the tops of the arms. Bottoms and dresses keep the mirror's own crop rules (no check here).
+ * the full height, centred on the shoulders, at least portrait 3:4 and wide enough for both arms. Bottoms and dresses keep the mirror's own crop rules (no check here).
  */
 export function planSnapshot(lm: Landmark[] | null | undefined, width: number, height: number, category: MirrorCategory, fallback: CropPlan): SnapshotPlan {
   if (category === "bottoms") return { crop: fallback };
@@ -46,7 +45,9 @@ export function planSnapshot(lm: Landmark[] | null | undefined, width: number, h
     if (wrist && wrist.y < mid.y) return { problem: "Lower your hands, away from your face and chest." };
   }
   if (height - mid.y < MIN_CHEST * sw) return { problem: "Sit back a little, so your chest shows." };
-  const sw0 = Math.min(width, Math.max(Math.round((height * 3) / 4), Math.round(sw * 1.7)));
+  // Arms hang a little outside the shoulders and elbows bend out: 2.4 shoulder widths keeps the
+  // sleeves inside the picture (at 1.7 the crop's edge cut through a sleeve standing up).
+  const sw0 = Math.min(width, Math.max(Math.round((height * 3) / 4), Math.round(sw * 2.4)));
   const sx = Math.round(Math.min(Math.max(mid.x - sw0 / 2, 0), width - sw0));
   return { crop: { sx, sy: 0, sw: sw0, sh: height } };
 }

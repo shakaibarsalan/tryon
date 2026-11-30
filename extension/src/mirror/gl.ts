@@ -67,8 +67,10 @@ void main() {
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
-uniform sampler2D uVideo, uMask, uPlate, uLayer, uAux, uClothes;
+uniform sampler2D uVideo, uMask, uPlate, uLayer, uAux, uClothes, uRender;
 uniform vec4 uCrop;
+uniform bool uHasRender;
+uniform vec4 uRenderCrop; // where the AI render's photo was taken from (video uv: x, y, w, h)
 uniform vec2 uSize;
 uniform bool uMirror, uTakeOff, uGarmentOn, uHasMask, uHasTorso;
 uniform vec2 uMaskShift;
@@ -87,6 +89,7 @@ uniform vec3 uSkin;
 uniform float uSceneLum;
 uniform vec2 uCenter;
 uniform bool uDebug;
+uniform float uFold;
 uniform vec3 uOld;
 uniform bool uHasOld;
 out vec4 o;
@@ -236,6 +239,17 @@ void main() {
       }
     }
   }
+  if (uHasRender && take + behind > 0.0) {
+    // With an AI render of this person, what belongs where old clothes stick out from under the new
+    // garment is in the render, at the same place in the camera frame: their arm where a long sleeve
+    // was, the room where loose fabric was. Better than painted skin or a guessed background.
+    vec2 ruv = (vuv - uRenderCrop.xy) / uRenderCrop.zw;
+    if (all(greaterThanEqual(ruv, vec2(0.0))) && all(lessThanEqual(ruv, vec2(1.0)))) {
+      color = mix(color, texture(uRender, ruv).rgb, max(take, behind));
+      take = 0.0;
+      behind = 0.0;
+    }
+  }
   if (take > 0.0) {
     // Near the new garment's edge (a small mismatch in width or length) the garment carries on; with
     // a bigger gap, skin, from the coarse light only: fine texture of the old fabric would show through.
@@ -252,7 +266,7 @@ void main() {
     // Only the camera's local folds go on the new fabric (luminance against its blurred
     // surroundings). Absolute brightness would carry over the colour of the clothes underneath.
     float fold = clamp(l / lb, 0.85, 1.15);
-    gc *= mix(1.0, fold, 0.8);
+    gc *= mix(1.0, fold, uFold);
     float a = g.a;
     // A hand or forearm in front of the body stays in front of the garment's body (not its sleeves).
     if (uHasMask) a *= 1.0 - handInFront(vuv, p) * smoothstep(0.2, 0.4, torsoW / max(g.a, 1e-3));
@@ -354,7 +368,12 @@ export class MirrorRenderer {
   private readonly clothesTex: WebGLTexture;
   private clothes: Uint8Array = new Uint8Array(0);
   private lastMask: Uint8Array | null = null;
+  /** How much of the camera's folds go onto the garment (0..1). */
+  private fold = 0.8;
   private readonly garmentTex: WebGLTexture;
+  private readonly renderTex: WebGLTexture;
+  /** Where in the camera frame (video px) the AI render's photo was taken, while one is worn. */
+  private renderCrop: { sx: number; sy: number; sw: number; sh: number } | null = null;
   private plates: [WebGLTexture, WebGLTexture];
   private plateFbos: [WebGLFramebuffer, WebGLFramebuffer];
   private layerTex: WebGLTexture;
@@ -393,6 +412,7 @@ export class MirrorRenderer {
     this.maskTex = texture(gl, gl.NEAREST);
     this.clothesTex = texture(gl, gl.LINEAR_MIPMAP_LINEAR);
     this.garmentTex = texture(gl);
+    this.renderTex = texture(gl);
     this.plates = [texture(gl), texture(gl)];
     this.plateFbos = [gl.createFramebuffer()!, gl.createFramebuffer()!];
     this.layerTex = texture(gl, gl.LINEAR_MIPMAP_LINEAR); // blurred levels colour the garment's carried-over edge
@@ -425,9 +445,27 @@ export class MirrorRenderer {
     this.plateReady = false;
   }
 
-  /** Uploads a garment cut-out and its mesh (uv, torso weights, triangles). */
-  setGarment(image: HTMLCanvasElement | null, mesh: MeshData | null): void {
+  /**
+   * The whole AI render being worn and the part of the camera frame its photo came from (see the
+   * composite's uRender), or null.
+   */
+  setRender(image: HTMLImageElement | null, crop: { sx: number; sy: number; sw: number; sh: number } | null): void {
+    this.renderCrop = image && crop ? crop : null;
+    if (!image || !crop) return;
     const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.renderTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+  }
+
+  /**
+   * Uploads a garment cut-out and its mesh (uv, torso weights, triangles). `fitted`: an AI render of
+   * this person, which already has its own folds and light, so the camera's folds aren't laid on it
+   * (they'd print the old shirt's collar and buttons onto the new one).
+   */
+  setGarment(image: HTMLCanvasElement | null, mesh: MeshData | null, fitted = false): void {
+    const gl = this.gl;
+    this.fold = fitted ? 0 : 0.8;
     if (!image || !mesh) {
       this.meshCount = 0;
       return;
@@ -549,7 +587,11 @@ export class MirrorRenderer {
     this.bind(p, "uLayer", 3, this.layerTex);
     this.bind(p, "uAux", 4, this.auxTex);
     this.bind(p, "uClothes", 5, this.clothesTex);
+    this.bind(p, "uRender", 6, this.renderTex);
     const u = (name: string) => gl.getUniformLocation(p, name);
+    const rc = this.renderCrop;
+    gl.uniform1i(u("uHasRender"), rc && this.fold === 0 ? 1 : 0);
+    gl.uniform4f(u("uRenderCrop"), ...(rc ? ([rc.sx / vw, rc.sy / vh, rc.sw / vw, rc.sh / vh] as const) : ([0, 0, 1, 1] as const)));
     gl.uniform4f(u("uCrop"), ...crop);
     gl.uniform2f(u("uSize"), this.width, this.height);
     gl.uniform1i(u("uMirror"), f.mirrored ? 1 : 0);
@@ -590,6 +632,7 @@ export class MirrorRenderer {
     const c = f.torso && f.torso.length ? f.torso.reduce((s, q) => ({ x: s.x + q.x / f.torso!.length, y: s.y + q.y / f.torso!.length }), { x: 0, y: 0 }) : { x: this.width / 2, y: this.height / 2 };
     gl.uniform2f(u("uCenter"), c.x, c.y);
     gl.uniform1i(u("uDebug"), f.debug ? 1 : 0);
+    gl.uniform1f(u("uFold"), this.fold);
     gl.uniform3f(u("uOld"), ...(f.oldColour ?? [0, 0, 0]));
     gl.uniform1i(u("uHasOld"), f.oldColour ? 1 : 0);
     gl.bindVertexArray(this.quad);

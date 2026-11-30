@@ -17,8 +17,8 @@ See clothes from any online store on you before you buy: live on your camera, or
 
 You're on a store page and you like a kurta. Click the Try-On icon and you get two ways to see it on you:
 
-- **Live mirror.** Your camera opens in the side panel and the garment appears on you. It follows your shoulders, arms and hips as you move, your own shirt is taken off where the new one doesn't cover it, and the light and folds of your real body show on the new fabric. It runs on your computer. Nothing from the camera leaves it.
-- **AI photo.** Press "Make it real" (or "Try it on" with a saved photo) and an AI model draws you wearing the garment. On a MacBook Pro M1 Pro that takes about two minutes, free, on the Mac itself. Made from the live mirror, the mirror then wears that AI version instead of the product photo, and it still follows you.
+- **Live mirror.** Your camera opens in the side panel. Press "Make it real": an AI model draws you wearing the garment from one camera frame (about a minute on a MacBook Pro M1 Pro, free, on the Mac itself), and then the mirror shows you in that AI version, live. It follows your shoulders and arms as you move, your own shirt is taken off where the new one doesn't cover it, and your face and hands stay in front. The camera picture never leaves your computer; only the one frame goes to the AI.
+- **AI photo.** "Try it on" with a saved photo makes the same AI picture without the camera.
 
 Your photo and results stay in your browser.
 
@@ -47,9 +47,11 @@ On the device, for every camera frame:
 3. The cut-out is a mesh skinned to the body. Each point of it is tied to the torso and the nearest limb bones, so sleeves bend with your elbows and wrists and a skirt follows your legs.
 4. WebGL draws the frame. Your own clothes that the new garment replaces (picked out by colour, so a new top doesn't take your jeans) become skin on your body and the room behind loose fabric. Small gaps are covered by the garment's edge. Your hands stay in front of the garment when they're across your body.
 
-"Make it real" saves the current frame as your photo and makes the AI try-on from it (82 s for a Gymshark tee on the M1 Pro). The mirror stays open, tracking only your body while the AI has the GPU, and then wears the render instead of the product photo. The AI has already fitted the garment to your body, light and pose, so the sleeves, folds and length look worn rather than pasted on, and the product photo's own problems (an angled pose, hair over a shoulder, a light shirt on a white backdrop) stop mattering. It is still that one picture moving with you: turn sideways and it stays a front view. Seated, with the AI sample model cut off above the hips as a laptop camera sees someone in a chair, the product-photo garment came out bent (Gymshark's photo shows its model turned sideways) and the AI render looked worn.
+"Make it real" waits up to 4 s for a frame the AI can dress (both shoulders in view, facing the camera, hands down, chest showing) and sends the part of the camera frame around the shoulders. A product photo on a plain backdrop is cropped to the garment on white first: a white tee filling a third of an off-white photo came back as the person's own kameez in pale blue, and cropped, as a T-shirt. The mirror stays open, tracking only your body while the AI has the GPU (59-69 s on the M1 Pro), and then wears the render: the garment, and the person's arms and neck as the garment leaves them (bare forearms under a tee), without the camera's folds, which would print the old shirt's collar onto the new one. Where the old clothes stick out from under the new garment, the render itself fills in, from the same place in the frame. Face and hands stay in front.
 
-It is still a moving cut-out of the product photo, so it shows the garment from the front only, without cloth physics. See [Limitations](#limitations).
+Until then the mirror shows the camera alone. Drawing the product photo itself on the body looked flat and pasted on with a real person (tested on the owner standing and seated at his MacBook: a black blob for an angled Gymshark photo), so it is off; `#mirror-preview` turns it back on for development.
+
+It is still that one picture moving with you: turn sideways or lift your arms and it stays the pose it was made in. See [Limitations](#limitations).
 
 ### On slower laptops and phones
 
@@ -215,7 +217,8 @@ docs/                Privacy notice and terms, CORS results, provider research, 
 
 ## Limitations
 
-- The live mirror is a moving cut-out of the product photo, not an AI video. It shows the garment from the front, it doesn't drape or swing like cloth, and turning side-on doesn't turn the garment. Edges can show a thin seam, and where your own clothes are much bigger than the new garment they become skin.
+- The live mirror moves one AI picture with you, not an AI video. It keeps the pose it was made in: small moves look right, but turning side-on or lifting your arms doesn't change the garment, and edges can show a thin ghost while you sway.
+- "Make it real" needs one clean frame: with a hand at your chin, the AI drew the raised forearm see-through and tinted with the old sleeve, so the mirror asks you to lower your hands for a moment. A dark long sleeve can leave a dark band on the forearm in a dim room.
 - A photoreal live try-on like Anywear's needs a video model on data-center GPUs. This project has no budget for that, so the realistic picture is the AI photo.
 - An AI photo takes about two minutes on an M1 Pro. A CUDA GPU or the paid FASHN API is much faster.
 - Long kurtas: in October a knee-length, long-sleeve kurta came back with short, puffed sleeves through the Hugging Face Space. On the Mac, Khaadi's long-sleeve kurta kept its sleeves and embroidery, but as a "Top" it ends at mid-thigh. Picked as "Dress or full outfit", the model wears the whole suit, trousers included, which suits 2- and 3-piece sets.

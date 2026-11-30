@@ -7,6 +7,7 @@ import { dataUrlToBlob, extensionForMime, parseDataUrl } from "./lib/dataurl";
 import { clearAll, deletePhoto, deleteResult, getPhoto, listResults, putResult, type PersonPhoto, type StoredResult } from "./lib/db";
 import { parseDropUrl } from "./lib/drop";
 import { friendlyError } from "./lib/errors";
+import { garmentForRender } from "./lib/garment-photo";
 import { blobToJpeg, makeThumb } from "./lib/image";
 import { prepareUploadedPhoto, storePersonPhoto } from "./lib/photo";
 import { loadMirrorEngine, mirrorCategory, speedBadge } from "./lib/mirror/loader";
@@ -543,12 +544,12 @@ async function makeItReal(): Promise<void> {
   const btn = $<HTMLButtonElement>("mirror-real");
   btn.disabled = true;
   try {
-    const shot = await session.snapshot();
+    const category = mirrorCategory(selectedCategory(), g.categoryGuess);
+    const shot = await session.snapshot(category);
     const photo: PersonPhoto = { dataUrl: shot.dataUrl, width: shot.width, height: shot.height, source: "camera", createdAt: Date.now() };
     await storePersonPhoto(photo);
     ui.photo = photo;
     renderPhoto();
-    const category = mirrorCategory(selectedCategory(), g.categoryGuess);
     // The mirror stays open and draws only your body meanwhile: on a Mac the AI renders on the same GPU.
     session.setLight(true);
     const done = await tryOn(true);
@@ -923,7 +924,7 @@ async function tryOn(quiet = false): Promise<{ record: StoredResult; preview: bo
     const garmentThumb = await makeThumb(g.dataUrl, 160);
     const body: RenderRequest = {
       person_image: ui.photo.dataUrl,
-      garment_image: g.dataUrl,
+      garment_image: await garmentForRender(g.dataUrl),
       category,
       garment_photo_type: "auto",
       site_origin: g.pageOrigin,
