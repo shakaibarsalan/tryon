@@ -12,7 +12,7 @@ import { blobToJpeg, makeThumb } from "./lib/image";
 import { prepareUploadedPhoto, storePersonPhoto } from "./lib/photo";
 import { loadMirrorEngine, mirrorCategory, speedBadge } from "./lib/mirror/loader";
 import { isLongTop } from "./lib/mirror/math";
-import type { MirrorSession } from "./lib/mirror/types";
+import type { MirrorSession, MirrorSnap } from "./lib/mirror/types";
 import { progressLabel } from "./lib/progress";
 import { hostMode, readWidgetGarment, type HostMode, type WidgetEvent, type WidgetGarment } from "./lib/host";
 import {
@@ -462,11 +462,15 @@ function closeMirror(): void {
  * AI renders of you made from the mirror ("Make it real"), by garment and category, for as long as the
  * panel is open. The mirror wears these instead of the product photo: they already fit your body.
  */
-const fittedRenders = new Map<string, string>();
+/** AI renders of you made from the mirror, by garment and type, with the snapshot each was made from. */
+const fittedRenders = new Map<string, { dataUrl: string; snap: MirrorSnap }>();
 const fittedKey = (garmentId: string, category: string) => `${garmentId}|${category}`;
 
-/** Puts the picked garment (or its AI render of you) on the mirror. False when it couldn't be shown. */
-async function syncMirrorGarment(): Promise<boolean> {
+/**
+ * Puts the picked garment's AI render of you on the mirror ("fitted"), or the garment alone while it
+ * waits for one ("waiting"). False when there's no garment or it couldn't be shown.
+ */
+async function syncMirrorGarment(): Promise<"fitted" | "waiting" | false> {
   if (!mirror) return false;
   const g = ui.garment;
   if (!g || g.status !== "ready" || !g.dataUrl) {
@@ -478,8 +482,8 @@ async function syncMirrorGarment(): Promise<boolean> {
   const render = fittedRenders.get(key);
   const product = { dataUrl: g.dataUrl, category, long: isLongTop(g.title) };
   try {
-    await mirror.setGarment(render ? { ...product, dataUrl: render, fitted: true } : product);
-    return true;
+    await mirror.setGarment(render ? { ...product, dataUrl: render.dataUrl, fitted: true, snap: render.snap } : product);
+    return render ? "fitted" : "waiting";
   } catch (e) {
     if (render) {
       // The render can't be worn live: forget it and keep the product photo on, rather than whatever was there.
@@ -544,7 +548,10 @@ async function makeItReal(): Promise<void> {
   const btn = $<HTMLButtonElement>("mirror-real");
   btn.disabled = true;
   try {
-    const category = mirrorCategory(selectedCategory(), g.categoryGuess);
+    // The type is read once: changed during the few seconds the snapshot waits, the render would be
+    // made as one type and kept as another.
+    const apiCategory = selectedCategory();
+    const category = mirrorCategory(apiCategory, g.categoryGuess);
     const shot = await session.snapshot(category);
     const photo: PersonPhoto = { dataUrl: shot.dataUrl, width: shot.width, height: shot.height, source: "camera", createdAt: Date.now() };
     await storePersonPhoto(photo);
@@ -552,13 +559,15 @@ async function makeItReal(): Promise<void> {
     renderPhoto();
     // The mirror stays open and draws only your body meanwhile: on a Mac the AI renders on the same GPU.
     session.setLight(true);
-    const done = await tryOn(true);
+    const done = await tryOn(true, apiCategory);
     // Then the mirror wears the render of you instead of the product photo (the demo's stand-in
     // API only pastes the product on, so not that).
     if (done && !done.preview) {
-      fittedRenders.set(fittedKey(g.id, category), done.record.resultDataUrl);
+      fittedRenders.set(fittedKey(g.id, category), { dataUrl: done.record.resultDataUrl, snap: shot.snap });
       if (mirror === session && ui.garment?.id === g.id) {
-        if (await syncMirrorGarment()) toast("The mirror now shows the AI version on you. Move around: it follows you.", 6000);
+        const shown = await syncMirrorGarment();
+        if (shown === "fitted") toast("The mirror now shows the AI version on you. Move around: it follows you.", 6000);
+        else if (shown === "waiting") toast("Your AI try-on is ready below. The mirror shows it when this garment's type is set back to what it was made as.", 7000);
         else toast("Your AI try-on is ready below, but the mirror couldn't wear it live.", 6000);
       }
     }
@@ -904,7 +913,7 @@ function showTryError(e: unknown): void {
   if (code === "quota_exhausted") setQuota(0);
 }
 
-async function tryOn(quiet = false): Promise<{ record: StoredResult; preview: boolean } | undefined> {
+async function tryOn(quiet = false, chosen?: ReturnType<typeof selectedCategory>): Promise<{ record: StoredResult; preview: boolean } | undefined> {
   if (ui.rendering) return;
   if (!ui.photo) {
     showScreen("photo");
@@ -912,7 +921,7 @@ async function tryOn(quiet = false): Promise<{ record: StoredResult; preview: bo
   }
   const g = ui.garment;
   if (!g || g.status !== "ready" || !g.dataUrl) return;
-  const category = selectedCategory();
+  const category = chosen ?? selectedCategory();
   const localId = newId();
 
   ui.rendering = true;

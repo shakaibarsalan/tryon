@@ -58,12 +58,22 @@ async function main(): Promise<void> {
   $("mirror-close").addEventListener("click", () => void closeTab());
   $("mirror-category").addEventListener("change", () => void applyGarment(garment));
   $("mirror-photo").addEventListener("click", async () => {
-    if (!session) return;
-    const shot = await session.snapshot();
-    await storePersonPhoto({ dataUrl: shot.dataUrl, width: shot.width, height: shot.height, source: "camera", createdAt: Date.now() });
+    const btn = $<HTMLButtonElement>("mirror-photo");
+    if (!session || btn.disabled) return;
     const note = $("mirror-note");
-    note.textContent = "Saved as your photo. Press Try it on in the fitting room for the AI picture.";
+    btn.disabled = true;
+    // The snapshot waits up to 4 s for a frame the AI can use, and says what to change if none comes.
+    note.textContent = "Hold still, facing the camera…";
     note.hidden = false;
+    try {
+      const shot = await session.snapshot();
+      await storePersonPhoto({ dataUrl: shot.dataUrl, width: shot.width, height: shot.height, source: "camera", createdAt: Date.now() });
+      note.textContent = "Saved as your photo. Press Try it on in the fitting room for the AI picture.";
+    } catch (e) {
+      note.textContent = `Not saved: ${errorText(e)}`;
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   let stream: MediaStream;

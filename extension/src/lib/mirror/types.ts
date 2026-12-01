@@ -21,6 +21,14 @@ export interface MirrorGarment {
   preview?: boolean;
   /** What the status says while the garment waits for its AI render (not drawn yet). */
   waitHint?: string;
+  /** With `fitted`: the snapshot the render was made from, which it lines up with. */
+  snap?: MirrorSnap;
+}
+
+/** Where a snapshot's photo came from in the camera frame (video px), and the torso's centre then. */
+export interface MirrorSnap {
+  crop: { sx: number; sy: number; sw: number; sh: number };
+  centre: { x: number; y: number } | null;
 }
 
 export interface PreparedGarmentInfo {
@@ -50,7 +58,7 @@ export interface MirrorSession {
    * A camera frame for an AI photo, without the garment: waits up to 4 s for one the AI can dress (see
    * lib/mirror/framing.ts) and crops it around the shoulders. Rejects with what to change otherwise.
    */
-  snapshot(category?: MirrorCategory): Promise<{ dataUrl: string; width: number; height: number }>;
+  snapshot(category?: MirrorCategory): Promise<{ dataUrl: string; width: number; height: number; snap: MirrorSnap }>;
   onStatus(cb: (s: MirrorStatus) => void): void;
   /** While an AI render runs on this computer: body tracking only, so the GPU is free for the render. */
   setLight(on: boolean): void;

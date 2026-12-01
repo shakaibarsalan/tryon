@@ -4,19 +4,20 @@
 // rendered his own kameez in pale blue, placket and all. Cropped to the garment, the same render came
 // back as a T-shirt.
 //
-// The crop only ever cuts the photo down; it never repaints a pixel. An earlier version cut the
-// garment out and painted the rest white, and on a model wearing a white, cream or pale top on a
-// white backdrop the top went with the backdrop and came out pure white.
+// The backdrop itself goes white, which sets a white garment off from an off-white backdrop (sent on
+// its own backdrop, Pangaia's tee came back without its logo). Only pixels within the backdrop's own
+// noise of its colour count as backdrop, never a loose match: an earlier version took a white, cream
+// or pale top on a model as backdrop and painted it white.
 import { alphaBox, borderColour, cutOutFlatLay, keepMainBlobs } from "./mirror/math";
 
 export interface GarmentCrop {
-  /** Crop in photo pixels, 3:4; it may reach past the photo, where the backdrop colour fills in. */
+  /** Crop in photo pixels, 3:4; it may reach past the photo (white there). */
   x: number;
   y: number;
   width: number;
   height: number;
-  /** The photo's backdrop colour. */
-  backdrop: [number, number, number];
+  /** 0 where the photo is its backdrop (within its noise, reached from the border), else 255. */
+  alpha: Uint8ClampedArray;
 }
 
 /** Margin around what is cropped to, as a share of its longer side. */
@@ -33,10 +34,11 @@ export function planGarmentCrop(rgba: Uint8ClampedArray, width: number, height: 
   if (border.spread > 6) return null;
   // Just above the backdrop's own noise, so all of the garment and the model count: a white tee only
   // 4-7 levels off an off-white backdrop included.
-  const tolerance = Math.max(3, Math.ceil(1 + 3 * border.spread));
-  // Specks of noise left in the backdrop don't count (under 2% of the biggest piece).
-  const alpha = keepMainBlobs(cutOutFlatLay(rgba, width, height, tolerance), width, height, 0.02);
-  const box = alphaBox(alpha, width, height);
+  // (Noise of a level either way measures a spread of 0.67 and needs a tolerance of 2.)
+  const tolerance = Math.max(3, Math.ceil(1 + 2 * border.spread));
+  const alpha = cutOutFlatLay(rgba, width, height, tolerance);
+  // Specks of noise left in the backdrop don't count towards the crop (under 2% of the biggest piece).
+  const box = alphaBox(keepMainBlobs(alpha, width, height, 0.02), width, height);
   if (!box) return null;
   const bw = box.x1 - box.x0 + 1;
   const bh = box.y1 - box.y0 + 1;
@@ -50,7 +52,7 @@ export function planGarmentCrop(rgba: Uint8ClampedArray, width: number, height: 
   if (w * h > 0.6 * width * height) return null;
   const cx = (box.x0 + box.x1 + 1) / 2;
   const cy = (box.y0 + box.y1 + 1) / 2;
-  return { x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), width: Math.round(w), height: Math.round(h), backdrop: border.colour };
+  return { x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), width: Math.round(w), height: Math.round(h), alpha };
 }
 
 /** Longest side the photo is looked at (the crop is then taken from the full photo). */
@@ -75,16 +77,27 @@ export async function garmentForRender(dataUrl: string): Promise<string> {
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    const plan = planGarmentCrop(ctx.getImageData(0, 0, w, h).data, w, h);
+    const pixels = ctx.getImageData(0, 0, w, h);
+    const plan = planGarmentCrop(pixels.data, w, h);
     if (!plan) return dataUrl;
+    // The photo without its backdrop: the mask at work size, scaled up, cuts the full-size photo.
+    for (let i = 0; i < plan.alpha.length; i++) pixels.data[i * 4 + 3] = plan.alpha[i]!;
+    ctx.putImageData(pixels, 0, 0);
+    const cut = document.createElement("canvas");
+    cut.width = img.naturalWidth;
+    cut.height = img.naturalHeight;
+    const cctx = cut.getContext("2d")!;
+    cctx.drawImage(work, 0, 0, cut.width, cut.height);
+    cctx.globalCompositeOperation = "source-in";
+    cctx.drawImage(img, 0, 0);
     const k = 1 / s;
     const out = document.createElement("canvas");
     out.width = Math.round(plan.width * k);
     out.height = Math.round(plan.height * k);
     const octx = out.getContext("2d")!;
-    octx.fillStyle = `rgb(${plan.backdrop.join(",")})`;
+    octx.fillStyle = "#fff";
     octx.fillRect(0, 0, out.width, out.height);
-    octx.drawImage(img, -plan.x * k, -plan.y * k);
+    octx.drawImage(cut, -plan.x * k, -plan.y * k);
     return out.toDataURL("image/jpeg", 0.92);
   } catch {
     return dataUrl;

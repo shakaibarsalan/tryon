@@ -236,7 +236,8 @@ export function cutOutFlatLay(rgba: Uint8ClampedArray, width: number, height: nu
   if (tolerance !== undefined) return floodBackdrop(rgba, width, height, border.colour, tolerance);
   let first: Uint8ClampedArray | null = null;
   for (const t of FLAT_LAY_TOLERANCES) {
-    if (first && t < 2 + 4 * border.spread) break;
+    // Never tighter than the backdrop's own noise (the same floor as the garment crop before a render).
+    if (first && t < Math.ceil(1 + 2 * border.spread)) break;
     const alpha = floodBackdrop(rgba, width, height, border.colour, t);
     first ??= alpha;
     if (looksLikeGarment(alpha, width, height)) return t < FLAT_LAY_TOLERANCES[0]! ? peelShadow(rgba, alpha, width, height, border.colour) : alpha;

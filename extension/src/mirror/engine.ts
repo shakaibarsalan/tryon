@@ -37,7 +37,7 @@ import { POSE_MODEL, POSE_SETTINGS, SEGMENT_MODEL } from "../lib/mirror/models";
 import { QUALITY_LEVELS, QualityGovernor } from "../lib/mirror/quality";
 import { AnchorTracker } from "../lib/mirror/track";
 import { MIN_CHEST, faceOval, planSnapshot } from "../lib/mirror/framing";
-import { buildMesh, deformMesh, type GarmentMesh } from "../lib/mirror/skin";
+import { buildMesh, deformMesh, segmentDistance, type GarmentMesh } from "../lib/mirror/skin";
 import { ENGINE_GLOBAL, type MirrorEngine, type MirrorGarment, type MirrorSession, type MirrorStatus, type PreparedGarmentInfo } from "../lib/mirror/types";
 import { MirrorRenderer, type Capsule } from "./gl";
 
@@ -264,14 +264,25 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
     // hanging past a T-shirt's hem ended in a straight line.
     const arms = new Uint8ClampedArray(w * h);
     if (skinMask && skinMask.length === w * h) {
-      const sw = seen.ls && seen.rs ? Math.hypot(seen.ls.x - seen.rs.x, seen.ls.y - seen.rs.y) : 0;
-      const hands = [seen.lw, seen.rw].filter((p): p is Pt => !!p);
+      const sw = Math.max(1, seen.ls && seen.rs ? Math.hypot(seen.ls.x - seen.rs.x, seen.ls.y - seen.rs.y) : 0);
+      // Each hand: from the wrist on along the forearm (straight down without an elbow), about half
+      // a shoulder width long, which is how far fingers reach past the wrist.
+      const hands: [Pt, Pt][] = [];
+      for (const [wrist, elbow] of [
+        [seen.lw, seen.le],
+        [seen.rw, seen.re],
+      ] as const) {
+        if (!wrist) continue;
+        const d = elbow ? Math.hypot(wrist.x - elbow.x, wrist.y - elbow.y) : 0;
+        const dir = elbow && d > 1 ? { x: (wrist.x - elbow.x) / d, y: (wrist.y - elbow.y) / d } : { x: 0, y: 1 };
+        hands.push([wrist, { x: wrist.x + dir.x * 0.5 * sw, y: wrist.y + dir.y * 0.5 * sw }]);
+      }
       for (let i = 0; i < skinMask.length; i++) {
         let v = ramp(skinMask[i]!);
         if (v <= wear[i]!) continue;
         const x = i % w, y = (i - x) / w;
         // Fading out over the hand, so the live hand takes over without a seam.
-        for (const p of hands) v *= Math.min(1, Math.max(0, (Math.hypot(p.x - x, p.y - y) / Math.max(1, sw) - 0.18) / 0.14));
+        for (const [a, b] of hands) v *= Math.min(1, Math.max(0, (segmentDistance({ x, y }, a, b) / sw - 0.15) / 0.15));
         arms[i] = v;
         wear[i] = Math.max(wear[i]!, v);
       }
@@ -605,7 +616,6 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   let waiting: { category: MirrorCategory; hint: string } | null = null;
   const previewAll = /mirror-preview/.test(location.hash);
   // The part of the camera frame the last snapshot sent to the AI: its render lines up with it.
-  let lastSnap: { crop: CropPlan; centre: Pt | null } | null = null;
   // The snapshot of the AI render being worn: its fill follows the body from where it was then.
   let wornSnap: { crop: CropPlan; centre: Pt | null } | null = null;
   let garmentToken = 0;
@@ -805,8 +815,10 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         renderer.setGarment(prepared.canvas, prepared.mesh, !!g.fitted);
         // The render as a whole lines up with the frame it was made from (same shape): it fills in
         // where the old clothes stick out from under the new garment.
-        const snap = lastSnap;
-        const render = g.fitted && snap ? await loadImage(g.dataUrl).catch(() => null) : null;
+        // The snapshot this render was made from (not simply the latest one: renders are kept per
+        // garment and type, and the person may have moved and taken other snapshots since).
+        const snap = g.fitted ? (g.snap ?? null) : null;
+        const render = snap ? await loadImage(g.dataUrl).catch(() => null) : null;
         if (token !== garmentToken) return prepared.info;
         const fits = render && snap && Math.abs(render.naturalWidth / render.naturalHeight - snap.crop.sw / snap.crop.sh) < 0.03;
         wornSnap = fits ? snap : null;
@@ -832,9 +844,9 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         if ("crop" in plan) {
           // Torso centre in video pixels when the photo was taken.
           const c = torsoCentre(target);
-          lastSnap = { crop: plan.crop, centre: c ? { x: c.x + crop.sx, y: c.y + crop.sy } : null };
+          const snap = { crop: plan.crop, centre: c ? { x: c.x + crop.sx, y: c.y + crop.sy } : null };
           const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
-          return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height };
+          return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height, snap };
         }
         problem = plan.problem;
         await new Promise((r) => setTimeout(r, 100));

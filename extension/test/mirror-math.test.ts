@@ -149,6 +149,13 @@ describe("flat-lay cut-out and anchors", () => {
     // soft shadow (the backdrop 5% darker) under the hem.
     const bg = [236, 231, 227];
     const white = image(W, H, bg, (x, y) => (tee(x, y) ? [232, 227, 234] : y > 90 && y <= 96 && x >= 30 && x <= 72 ? bg.map((c) => Math.round(c * 0.95)) : null));
+    // Sensor noise of a level either way, as in a real photo: a noise-free image passed for the wrong reason.
+    let seed = 5;
+    for (let i = 0; i < white.length; i++) {
+      if (i % 4 === 3) continue;
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      white[i] = white[i]! + (seed % 3) - 1;
+    }
     const alpha = cutOutFlatLay(white, W, H);
     expect(alphaBox(alpha, W, H)).toEqual({ x0: 10, y0: 10, x1: 90, y1: 90 }); // no shadow below the hem
     expect(alpha[50 * W + 50]).toBe(255);

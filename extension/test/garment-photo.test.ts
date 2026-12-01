@@ -30,15 +30,18 @@ describe("planGarmentCrop", () => {
     expect(c.width / c.height).toBeCloseTo(3 / 4, 2);
     expect(covers(c, 110, 160, 190, 240)).toBe(true);
     expect(c.width).toBeLessThan(120); // zoomed in: the shirt fills most of the crop's width
-    expect(c.backdrop).toEqual([236, 231, 227]);
+    expect(c.alpha[200 * 300 + 150]).toBe(255); // the shirt stays
+    expect(c.alpha[10 * 300 + 10]).toBe(0); // the backdrop goes white
   });
 
   it("keeps all of a model wearing a pale top on a white backdrop", () => {
-    // Head, a white tee with fold lines, arms and blue jeans on a white backdrop, with sensor noise.
-    // An earlier version took the jeans for the garment and painted the tee white.
-    const W = 540, H = 720;
+    // Head, a white tee with fold lines, arms and blue jeans on a white backdrop, with sensor noise,
+    // small enough in the photo to be cropped. An earlier version took the jeans for the garment and
+    // painted the tee white.
+    const W = 1080, H = 1440, dx = 270, dy = 300;
     const inHead = (x: number, y: number) => ((x - 270) / 42) ** 2 + ((y - 95) / 52) ** 2 <= 1;
-    const person = (x: number, y: number) => {
+    const person = (px: number, py: number) => {
+      const x = px - dx, y = py - dy;
       if (inHead(x, y)) return [222, 182, 158];
       if (y > 160 && y <= 400 && x >= 195 && x <= 345) return x % 37 < 4 ? [227, 227, 225] : [241, 241, 239];
       if (y > 160 && y <= 250 && ((x >= 160 && x < 195) || (x > 345 && x <= 380))) return [241, 241, 239];
@@ -46,9 +49,13 @@ describe("planGarmentCrop", () => {
       if (y > 400 && y <= 690 && ((x >= 205 && x <= 262) || (x >= 278 && x <= 335))) return [70, 90, 130];
       return null;
     };
-    const c = planGarmentCrop(image(W, H, [246, 246, 246], person, 3), W, H);
-    // Either no crop or one that keeps the whole tee and sleeves (x 160-380, y 160-400).
-    if (c) expect(covers(c, 160, 160, 380, 400)).toBe(true);
+    const c = planGarmentCrop(image(W, H, [246, 246, 246], person, 3), W, H)!;
+    expect(c).not.toBeNull();
+    // The whole tee and sleeves are in the crop, and none of the tee counts as backdrop.
+    expect(covers(c, dx + 160, dy + 160, dx + 380, dy + 400)).toBe(true);
+    let lost = 0;
+    for (let y = dy + 161; y <= dy + 400; y++) for (let x = dx + 196; x <= dx + 344; x++) if (c.alpha[y * W + x]! < 128) lost++;
+    expect(lost).toBe(0);
   });
 
   it("leaves a photo the garment already fills", () => {
