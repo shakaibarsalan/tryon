@@ -49,6 +49,8 @@ Research date: 4 Oct 2026. Every price/claim carries a source tag [n] (list at t
 
 I found **no** open, commercially licensed, real-time, garment-conditioned video model. The only public self-host attempt (MirrorFit) is an open request with no results [43]. Per-garment real-time research needs a network trained per garment [44]. Live try-on is therefore Decart-only today.
 
+Rechecked 2 Dec 2026: Decart's pricing page lists Lucy VTON 3.6 (`lucy-vton-latest`) and 3.5 at the same $0.02/s realtime at 720p ($0.04/s fast), billed per active generation second, no subscription or minimum, free credits for new accounts with no amount stated ($1 = 100 credits). Anywear is still built on it and free during its beta. Open projects found for live webcam try-on either draw the garment over the camera picture (MediaPipe overlays) or are clients of Decart's hosted API (for example LiveLook and a desktop client on `lucy-vton`); none runs a realistic model locally. On the owner's M1 Pro, the best free path measured here is one FASHN VTON 1.5 photo in 124 s, worn live by the mirror for small moves.
+
 ## 3. Open-source models to self-host
 
 | Model | License | VRAM | Speed | Commercial? |
