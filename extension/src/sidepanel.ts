@@ -462,6 +462,9 @@ function closeMirror(): void {
  * AI renders of you made from the mirror ("Make it real"), by garment and category, for as long as the
  * panel is open. The mirror wears these instead of the product photo: they already fit your body.
  */
+/** What the mirror was last asked to show, so an identical request isn't repeated. */
+let mirrorShows: { session: MirrorSession; dataUrl: string; category: string; long: boolean; result: "fitted" | "waiting" } | null = null;
+
 /** AI renders of you made from the mirror, by garment and type, with the snapshot each was made from. */
 const fittedRenders = new Map<string, { dataUrl: string; snap: MirrorSnap }>();
 const fittedKey = (garmentId: string, category: string) => `${garmentId}|${category}`;
@@ -472,19 +475,30 @@ const fittedKey = (garmentId: string, category: string) => `${garmentId}|${categ
  */
 async function syncMirrorGarment(): Promise<"fitted" | "waiting" | false> {
   if (!mirror) return false;
+  const session = mirror;
   const g = ui.garment;
   if (!g || g.status !== "ready" || !g.dataUrl) {
-    await mirror.setGarment(null);
+    mirrorShows = null;
+    await session.setGarment(null);
     return false;
   }
   const category = mirrorCategory(selectedCategory(), g.categoryGuess);
   const key = fittedKey(g.id, category);
   const render = fittedRenders.get(key);
   const product = { dataUrl: g.dataUrl, category, long: isLongTop(g.title) };
+  const spec = render ? { ...product, dataUrl: render.dataUrl, fitted: true, snap: render.snap } : product;
+  // The garment's state changes for other reasons too (a sharper image, its page, its status):
+  // asking for what the mirror already shows would redo the whole cut-out of an AI render, which on
+  // a busy computer held the panel up for over a minute.
+  const shown = mirrorShows;
+  if (shown && shown.session === session && shown.dataUrl === spec.dataUrl && shown.category === category && shown.long === spec.long) return shown.result;
   try {
-    await mirror.setGarment(render ? { ...product, dataUrl: render.dataUrl, fitted: true, snap: render.snap } : product);
-    return render ? "fitted" : "waiting";
+    await session.setGarment(spec);
+    const result = render ? "fitted" : "waiting";
+    mirrorShows = { session, dataUrl: spec.dataUrl, category, long: spec.long, result };
+    return result;
   } catch (e) {
+    mirrorShows = null;
     if (render) {
       // The render can't be worn live: forget it and keep the product photo on, rather than whatever was there.
       fittedRenders.delete(key);
