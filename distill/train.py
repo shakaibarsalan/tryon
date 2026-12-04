@@ -6,6 +6,7 @@ teacher's image: L2 plus LPIPS (if the `lpips` package is there). The base weigh
 every block is checkpointed, so it trains on a 16 GB GPU.
 
     python distill/train.py --data data/pairs --out runs/s1 --iters 3000
+    torchrun --nproc_per_node 2 distill/train.py ...   # one process per GPU, gradients averaged
     python distill/train.py --data data/pairs --out runs/s1 --eval-only --student runs/s1/student.safetensors
 
 Writes <out>/student.safetensors (latest), student-<iter>.safetensors, log.jsonl, val.jsonl and
@@ -63,8 +64,9 @@ def pick_dtype(name: str, device: str):
 
     if name != "auto":
         return getattr(torch, name)
-    if device == "cuda":
-        return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    if device.startswith("cuda"):
+        # bfloat16 from Ampere on. torch says it's supported on a T4 too, where it's only emulated.
+        return torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     return torch.float32
 
 
@@ -147,6 +149,7 @@ def main() -> int:
     p.add_argument("--dtype", default="auto")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="carry on from <out>/train-state.pt")
+    p.add_argument("--deadline", type=float, default=0, help="save and stop after this Unix time (0 = no limit)")
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--student", default=None, help="adapter to evaluate (with --eval-only)")
     args = p.parse_args()
@@ -154,6 +157,19 @@ def main() -> int:
     import torch
 
     from student import add_lora, load_student, lora_modules, save_student, student_sample
+
+    # Under torchrun each GPU runs this with its own samples; the adapters' gradients are averaged.
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    dist = None
+    if world > 1:
+        import datetime
+
+        import torch.distributed as dist
+
+        torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        # Long timeout: the other GPUs wait while the first one validates.
+        dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=60))
 
     files = sorted(glob.glob(os.path.join(args.data, "*.npz")))
     if len(files) <= args.val:
@@ -165,7 +181,7 @@ def main() -> int:
     dtype = pick_dtype(args.dtype, device)
     steps_list = [int(x) for x in args.steps_list.split(",")]
     torch.manual_seed(args.seed)
-    rng = random.Random(args.seed)
+    rng = random.Random(args.seed + 7919 * rank)
 
     model = load_model(args.weights_dir, device, dtype)
     lp = make_lpips(device) if args.lpips > 0 else None
@@ -181,6 +197,8 @@ def main() -> int:
     params = [prm for _, m in lora_modules(model) for prm in (m.lora_a, m.lora_b)]
     for prm in params:
         prm.requires_grad_(True)
+        if dist:
+            dist.broadcast(prm.data, 0)  # every GPU starts from the same adapters
     checkpoint_blocks(model)
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
     scaler = torch.amp.GradScaler("cuda") if dtype == torch.float16 else None
@@ -193,23 +211,52 @@ def main() -> int:
             m.lora_b.data.copy_(b)
         opt.load_state_dict(st["opt"])
         start = st["iter"]
-        rng.setstate(st["rng"])
+        if world == 1:
+            rng.setstate(st["rng"])
+        else:
+            rng.seed(args.seed + 7919 * rank + 1_000_003 * start)
         print(f"resumed at {start}", flush=True)
     n_params = sum(prm.numel() for prm in params)
-    print(f"student: {len(params) // 2} adapters, {n_params / 1e6:.1f} M parameters; {len(train_files)} train / {len(val_files)} val; {device} {dtype}", flush=True)
+    lead = rank == 0
+    if lead:
+        print(f"student: {len(params) // 2} adapters, {n_params / 1e6:.1f} M parameters; {len(train_files)} train / {len(val_files)} val; {device} {dtype}, {world} GPU(s)", flush=True)
 
-    if start == 0:
+    if start == 0 and lead:
         # The new adapters start at zero, so this is the teacher's network taking 1-2 plain steps.
         base = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, "base")
         print(f"before training: {json.dumps(base)}", flush=True)
         with open(os.path.join(args.out, "val.jsonl"), "a") as f:
             f.write(json.dumps({"iter": 0, "val": base}) + "\n")
+    if dist:
+        dist.barrier()
 
-    log = open(os.path.join(args.out, "log.jsonl"), "a")
+    def save(it: int) -> None:
+        if lead:
+            meta = {"iters": it, "steps": steps_list, "lr": args.lr, "data": len(train_files), "gpus": world}
+            save_student(model, os.path.join(args.out, f"student-{it}.safetensors"), meta)
+            save_student(model, os.path.join(args.out, "student.safetensors"), meta)
+            torch.save({"iter": it, "lora": [(m.lora_a.detach().cpu(), m.lora_b.detach().cpu()) for _, m in lora_modules(model)], "opt": opt.state_dict(), "rng": rng.getstate()}, state_path)
+            val = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, str(it))
+            print(f"val at {it}: {json.dumps(val)}", flush=True)
+            with open(os.path.join(args.out, "val.jsonl"), "a") as f:
+                f.write(json.dumps({"iter": it, "val": val}) + "\n")
+        if dist:
+            dist.barrier()
+
+    log = open(os.path.join(args.out, "log.jsonl"), "a") if lead else None
     shape = (1, model.channels_in, *model.input_shape)
     step_cycle = itertools.cycle(steps_list)
     t0 = time.time()
+    last = start
     for it in range(start + 1, args.iters + 1):
+        stop = bool(args.deadline) and time.time() > args.deadline
+        if dist:
+            flag = torch.tensor([float(stop)], device=device)
+            dist.broadcast(flag, 0)  # the first GPU's clock decides, so all stop at the same step
+            stop = bool(flag.item())
+        if stop:
+            print(f"deadline reached at {it - 1}", flush=True)
+            break
         opt.zero_grad(set_to_none=True)
         acc = {}
         for _ in range(args.grad_accum):
@@ -223,6 +270,15 @@ def main() -> int:
             (scaler.scale(loss) if scaler else loss).backward()
             for k, v in m.items():
                 acc[k] = acc.get(k, 0.0) + float(v.detach()) / args.grad_accum
+        if dist:
+            grads = [prm.grad if prm.grad is not None else torch.zeros_like(prm) for prm in params]
+            flat = torch.cat([g.reshape(-1) for g in grads])
+            dist.all_reduce(flat)
+            flat.div_(world)
+            offset = 0
+            for prm, g in zip(params, grads):
+                prm.grad = flat[offset : offset + g.numel()].view_as(g)
+                offset += g.numel()
         if scaler:
             scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -231,21 +287,21 @@ def main() -> int:
             scaler.update()
         else:
             opt.step()
-        if it % 10 == 0 or it == start + 1:
+        last = it
+        if lead and (it % 10 == 0 or it == start + 1):
             rate = (time.time() - t0) / (it - start)
             line = {"iter": it, **{k: round(v, 5) for k, v in acc.items()}, "s_per_iter": round(rate, 2)}
+            if str(device).startswith("cuda"):
+                line["mem_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
             log.write(json.dumps(line) + "\n")
             log.flush()
             print(json.dumps(line), flush=True)
-        if it % args.save_every == 0 or it == args.iters:
-            meta = {"iters": it, "steps": steps_list, "lr": args.lr, "data": len(train_files)}
-            save_student(model, os.path.join(args.out, f"student-{it}.safetensors"), meta)
-            save_student(model, os.path.join(args.out, "student.safetensors"), meta)
-            torch.save({"iter": it, "lora": [(m.lora_a.detach().cpu(), m.lora_b.detach().cpu()) for _, m in lora_modules(model)], "opt": opt.state_dict(), "rng": rng.getstate()}, state_path)
-            val = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, str(it))
-            print(f"val at {it}: {json.dumps(val)}", flush=True)
-            with open(os.path.join(args.out, "val.jsonl"), "a") as f:
-                f.write(json.dumps({"iter": it, "val": val}) + "\n")
+        if it % args.save_every == 0:
+            save(it)
+    if last > start and last % args.save_every != 0:
+        save(last)  # the final step, or where the deadline stopped it
+    if dist:
+        dist.destroy_process_group()
     return 0
 
 

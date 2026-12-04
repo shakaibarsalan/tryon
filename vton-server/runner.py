@@ -108,6 +108,10 @@ class FashnRunner:
         t0 = time.time()
         self.pipe = TryOnPipeline(weights_dir=weights_dir, device=device)
         want = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}.get(dtype)
+        if want is None and device.startswith("cuda") and torch.cuda.get_device_capability()[0] < 8:
+            # Upstream picks bfloat16 whenever torch says it's supported, but before Ampere (a T4)
+            # it's only emulated: float16 runs on the tensor cores.
+            want = torch.float16
         if want is not None and want != self.pipe.inference_dtype:
             self.pipe.inference_dtype = want
             self.pipe.tryon_model.to(dtype=want)

@@ -36,12 +36,33 @@ $PY distill/train.py --data data/pairs --out runs/s1 --iters 3000
 
 `data/` and `runs/` stay out of git: they hold frames of people.
 
+## On Kaggle (free T4 x2)
+
+`kaggle/run.py` does all of the above in a Kaggle notebook: it sets up FASHN (upstream commit and
+pinned packages), fetches ViViD, makes pairs on both GPUs at once and trains with one process per GPU.
+`kaggle/build_notebook.py` packs this checkout's code into a notebook to import:
+
+```bash
+python3 distill/kaggle/build_notebook.py smoke -o /tmp/tryon-smoke.ipynb   # ~25 min: s/pair, s/step, fp16 vs fp32
+python3 distill/kaggle/build_notebook.py pairs --run-args "--pairs 1200 --hours 11" -o /tmp/tryon-pairs.ipynb
+python3 distill/kaggle/build_notebook.py train --run-args "--iters 2000 --hours 11" -o /tmp/tryon-train.ipynb
+```
+
+On kaggle.com: open a new notebook, choose File > Import Notebook, set Accelerator "GPU T4 x2" and
+Internet on, then Save Version > Save & Run All. A saved run carries on with no browser open, up to
+12 hours. Pairs are written to the notebook's output as `pairs-<start>-NN.tar`. For training, add
+that output as an input. Training resumes from a `run/` it finds among the inputs.
+
+On a T4 the teacher runs in float16 (bfloat16 is only emulated there). Teacher settings are the
+server's "Make it real" ones: 15 steps, guidance 1.5 for the first 10. With `--webcam 0.6`, most
+tops pairs crop the person the way a laptop camera frames someone at a desk (`framing.py`).
+
 ## Known gap
 
 ViViD's people are full-body studio and catwalk shots, while Live AI sees upper-body webcam frames
-(often seated, face close). The training set needs webcam-style people too: AI-generated (FLUX.1-schnell)
-or upper-body crops of the ViViD frames. Without them the student learns the teacher where it matters
-least.
+(often seated, face close). `make_pairs.py --webcam` crops ViViD people to webcam framing, which fixes
+the framing but not the setting: studio light and standing poses, never a room, a chair or a laptop's
+camera noise. AI-generated people in such settings (FLUX.1-schnell) would close the rest of the gap.
 
 ## Gate
 

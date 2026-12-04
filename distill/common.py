@@ -12,6 +12,17 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "vton-server"))
 
+if os.environ.get("TRYON_ORT_PRELOAD") == "1":
+    # onnxruntime-gpu next to a pip-installed torch (Kaggle): load the CUDA libraries torch brought,
+    # or DWPose silently falls back to the CPU.
+    try:
+        import torch  # noqa: F401
+        import onnxruntime
+
+        onnxruntime.preload_dlls()
+    except Exception as e:  # the CPU is slower, not wrong
+        print(f"onnxruntime.preload_dlls failed: {e}", file=sys.stderr)
+
 CATEGORIES = ("tops", "bottoms", "one-pieces")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
 

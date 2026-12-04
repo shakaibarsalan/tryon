@@ -1,0 +1,251 @@
+"""Runs the distillation pipeline in a Kaggle notebook (GPU T4 x2, internet on).
+
+build_notebook.py embeds this checkout's code in a notebook that calls one of:
+
+    python distill/kaggle/run.py smoke                       # ~25 min: timings and an fp16 check
+    python distill/kaggle/run.py pairs --clips 400 --pairs 1200 --hours 10
+    python distill/kaggle/run.py train --iters 2000 --hours 10
+
+pairs: fetches a ViViD sample, makes teacher pairs on every GPU until --hours, and packs them into
+/kaggle/working/pairs-<tag>-NN.tar (a notebook's output is kept after the session ends).
+train: unpacks every pairs-*.tar under /kaggle/input (add the pairs notebook's output as an input),
+carries on from a run/ found there, and trains on all GPUs. Outputs go to /kaggle/working/run.
+smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import importlib.metadata
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+DISTILL = os.path.join(ROOT, "distill")
+
+UPSTREAM = "https://github.com/fashn-AI/fashn-vton-1.5"
+UPSTREAM_COMMIT = "7c0f10a"  # the commit the Mac's render server runs
+# Exact versions, each released more than a week before use (project rule).
+PIP = ["onnxruntime-gpu==1.32.0"]
+PIP_NO_DEPS = ["fashn-human-parser==0.1.1", "lpips==0.1.4", "einops==0.8.2"]
+
+TMP = "/tmp/tryon"
+WORK = os.environ.get("TRYON_WORK", "/kaggle/working")
+WEIGHTS = os.path.join(TMP, "weights")
+# The teacher at the render server's own "Make it real" settings (server.py defaults).
+TEACHER = ["--steps", "15", "--guidance", "1.5", "--cfg-steps", "10"]
+
+
+def sh(cmd, **kw) -> None:
+    print("$ " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def env(**extra) -> dict:
+    e = dict(os.environ, PYTHONUNBUFFERED="1", TRYON_ORT_PRELOAD="1", VTON_WEIGHTS_DIR=WEIGHTS)
+    e.update({k: str(v) for k, v in extra.items()})
+    return e
+
+
+def gpus() -> int:
+    import torch
+
+    return torch.cuda.device_count()
+
+
+def setup() -> None:
+    t0 = time.time()
+    try:
+        importlib.metadata.version("onnxruntime")  # the CPU build shadows onnxruntime-gpu
+        sh([sys.executable, "-m", "pip", "uninstall", "-q", "-y", "onnxruntime"])
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    sh([sys.executable, "-m", "pip", "install", "-q", *PIP])
+    sh([sys.executable, "-m", "pip", "install", "-q", "--no-deps", *PIP_NO_DEPS])
+    src = os.path.join(TMP, "fashn-vton-1.5")
+    if not os.path.isdir(src):
+        sh(["git", "clone", "-q", UPSTREAM, src])
+        sh(["git", "-C", src, "checkout", "-q", UPSTREAM_COMMIT])
+    sh([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "-e", src])
+    if not os.path.exists(os.path.join(WEIGHTS, "model.safetensors")):
+        sh([sys.executable, os.path.join(src, "scripts", "download_weights.py"), "--weights-dir", WEIGHTS], env=env())
+    sh([sys.executable, "-c", "import torch, onnxruntime as o; o.preload_dlls(); print('torch', torch.__version__, 'cuda', torch.version.cuda, [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]); print('onnxruntime', o.__version__, o.get_available_providers())"], env=env())
+    print(f"setup took {time.time() - t0:.0f} s", flush=True)
+
+
+def run_all(jobs) -> None:
+    """Runs (name, cmd, env) jobs side by side, prefixing their output; fails if any fails."""
+    procs = []
+    lock = threading.Lock()
+
+    def pump(name, proc):
+        for line in proc.stdout:
+            with lock:
+                print(f"[{name}] {line}", end="", flush=True)
+
+    threads = []
+    for name, cmd, e in jobs:
+        print(f"[{name}] $ " + " ".join(cmd), flush=True)
+        proc = subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        procs.append((name, proc))
+        t = threading.Thread(target=pump, args=(name, proc), daemon=True)
+        t.start()
+        threads.append(t)
+    codes = [(name, proc.wait()) for name, proc in procs]
+    for t in threads:
+        t.join()
+    failed = [f"{name} exited {code}" for name, code in codes if code]
+    if failed:
+        raise SystemExit("; ".join(failed))
+
+
+def fetch(clips: int, frames: int, seed: int) -> str:
+    out = os.path.join(TMP, "vivid")
+    sh([sys.executable, os.path.join(DISTILL, "fetch_vivid.py"), "--out", out, "--clips", str(clips), "--frames", str(frames), "--seed", str(seed)], env=env())
+    return out
+
+
+def make_pairs(vivid: str, out: str, pairs: int, start: int, deadline: float, extra=(), devices=None) -> None:
+    devices = list(range(gpus())) if devices is None else devices
+    n = len(devices)
+    jobs = []
+    for k, dev in enumerate(devices):
+        cmd = [
+            sys.executable, os.path.join(DISTILL, "make_pairs.py"),
+            "--persons", os.path.join(vivid, "persons"), "--garments", os.path.join(vivid, "garments"),
+            "--out", out, "--pairs", str(pairs), "--start", str(start), "--shard", f"{k}/{n}",
+            "--dtype", "float16", "--photo-type", "flat-lay", "--webcam", "0.6", "--deadline", str(deadline),
+            *TEACHER, *extra,
+        ]
+        jobs.append((f"gpu{dev}", cmd, env(CUDA_VISIBLE_DEVICES=dev)))
+    run_all(jobs)
+
+
+def pack(src: str, tag: str, per_tar: int = 400) -> None:
+    files = sorted(glob.glob(os.path.join(src, "*.npz")))
+    for j in range(0, len(files), per_tar):
+        path = os.path.join(WORK, f"pairs-{tag}-{j // per_tar:02d}.tar")
+        with tarfile.open(path, "w") as t:
+            for f in files[j : j + per_tar]:
+                t.add(f, arcname=os.path.basename(f))
+        print(f"packed {path}", flush=True)
+    side = os.path.join(WORK, f"pairs-{tag}")
+    os.makedirs(side, exist_ok=True)
+    for f in glob.glob(os.path.join(src, "index-*.jsonl")):
+        shutil.copy(f, side)
+    if os.path.isdir(os.path.join(src, "preview")):
+        shutil.copytree(os.path.join(src, "preview"), os.path.join(side, "preview"), dirs_exist_ok=True)
+    print(f"{len(files)} pairs packed", flush=True)
+
+
+def train(data: str, out: str, args_list, deadline: float, devices: int) -> None:
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node", str(devices)] if devices > 1 else [sys.executable]
+    cmd += [os.path.join(DISTILL, "train.py"), "--data", data, "--out", out, "--dtype", "float16", "--deadline", str(deadline), *args_list]
+    sh(cmd, env=env())
+
+
+def pair_seconds(folder: str) -> list:
+    secs = []
+    for f in glob.glob(os.path.join(folder, "index-*.jsonl")):
+        with open(f) as fh:
+            secs += [json.loads(line)["seconds"] for line in fh if line.strip()]
+    return secs
+
+
+def smoke(args) -> dict:
+    import numpy as np
+
+    vivid = fetch(args.clips or 12, 2, args.seed)
+    n = gpus()
+    s16 = os.path.join(TMP, "smoke16")
+    t0 = time.time()
+    make_pairs(vivid, s16, pairs=4 * max(1, n), start=0, deadline=0, extra=["--previews", "8"])
+    wall16 = time.time() - t0
+    # The same first two pairs in float32 on one GPU: how far float16 moves the teacher's image.
+    s32 = os.path.join(TMP, "smoke32")
+    make_pairs(vivid, s32, pairs=2, start=0, deadline=0, extra=["--dtype", "float32", "--previews", "0"], devices=[0])
+    diffs = {}
+    for name in ("000000.npz", "000001.npz"):
+        a, b = os.path.join(s16, name), os.path.join(s32, name)
+        if os.path.exists(a) and os.path.exists(b):
+            x, y = (np.load(p)["target"].astype(np.float32) for p in (a, b))
+            diffs[name] = {"mean_abs": round(float(np.abs(x - y).mean()), 3), "p99_abs": round(float(np.percentile(np.abs(x - y), 99)), 1)}
+    run = os.path.join(WORK, "smoke", "run")
+    t1 = time.time()
+    train(s16, run, ["--iters", "6", "--grad-accum", "1", "--val", "2", "--save-every", "6"], deadline=0, devices=n)
+    shutil.copytree(os.path.join(s16, "preview"), os.path.join(WORK, "smoke", "preview"), dirs_exist_ok=True)
+    for f in glob.glob(os.path.join(s16, "index-*.jsonl")):
+        shutil.copy(f, os.path.join(WORK, "smoke"))
+    with open(os.path.join(run, "log.jsonl")) as fh:
+        log = [json.loads(line) for line in fh if line.strip()]
+    return {
+        "gpus": n,
+        "pair_seconds_fp16": pair_seconds(s16),
+        "pairs_wall_s": round(wall16, 1),
+        "pair_seconds_fp32": pair_seconds(s32),
+        "fp16_vs_fp32_target_diff_0_255": diffs,
+        "train_log": log,
+        "train_wall_s": round(time.time() - t1, 1),
+    }
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("mode", choices=["smoke", "pairs", "train"])
+    p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
+    p.add_argument("--clips", type=int, default=0)
+    p.add_argument("--frames", type=int, default=3)
+    p.add_argument("--pairs", type=int, default=1200)
+    p.add_argument("--start", type=int, default=0, help="first pair index (use a new range for each pairs session)")
+    p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--iters", type=int, default=2000)
+    p.add_argument("--train-args", default="", help="more train.py arguments, as one string")
+    args = p.parse_args()
+
+    began = time.time()
+    deadline = began + args.hours * 3600
+    os.makedirs(WORK, exist_ok=True)
+    setup()
+    if args.mode == "smoke":
+        result = smoke(args)
+    elif args.mode == "pairs":
+        vivid = fetch(args.clips or 400, args.frames, args.seed)
+        out = os.path.join(TMP, "pairs")
+        make_pairs(vivid, out, args.pairs, args.start, deadline)
+        pack(out, f"{args.start:06d}")
+        secs = pair_seconds(out)
+        result = {"pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
+    else:
+        data = os.path.join(TMP, "pairs")
+        os.makedirs(data, exist_ok=True)
+        tars = sorted(glob.glob("/kaggle/input/**/pairs-*.tar", recursive=True))
+        for t in tars:
+            with tarfile.open(t) as tf:
+                tf.extractall(data)
+        print(f"{len(tars)} tars, {len(glob.glob(os.path.join(data, '*.npz')))} pairs", flush=True)
+        out = os.path.join(WORK, "run")
+        extra = ["--iters", str(args.iters), *args.train_args.split()]
+        states = glob.glob("/kaggle/input/**/run/train-state.pt", recursive=True)
+        if states:
+            shutil.copytree(os.path.dirname(states[0]), out, dirs_exist_ok=True)
+            extra.append("--resume")
+            print(f"resuming from {states[0]}", flush=True)
+        train(data, out, extra, deadline - 600, devices=max(1, gpus()))  # 10 min to save the outputs
+        result = {"run": out}
+    result["hours"] = round((time.time() - began) / 3600, 2)
+    print("RESULT " + json.dumps(result), flush=True)
+    with open(os.path.join(WORK, f"DONE-{args.mode}.json"), "w") as f:
+        json.dump(result, f, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

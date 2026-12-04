@@ -1,0 +1,84 @@
+"""Tests for the webcam framing (framing.py) and the Kaggle notebook builder. Standard library only:
+
+    python3 -m unittest discover -s distill/tests
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import random
+import sys
+import tarfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "kaggle"))
+
+from framing import MIN_CHEST, webcam_box  # noqa: E402
+
+
+def body(nose=(500, 200), shoulders=((420, 300), (580, 300)), score=0.9):
+    """17 COCO points: the nose, both shoulders, everything else unseen."""
+    pts = [(0.0, 0.0, 0.0)] * 17
+    pts[0] = (*nose, score)
+    pts[5] = (*shoulders[0], score)
+    pts[6] = (*shoulders[1], score)
+    return pts
+
+
+class WebcamBoxTests(unittest.TestCase):
+    def test_frames_head_to_chest_like_the_extension(self):
+        for seed in range(50):
+            box = webcam_box(body(), 1000, 1400, random.Random(seed))
+            self.assertIsNotNone(box)
+            left, top, right, bottom = box
+            sw = 160
+            self.assertLess(top, 200 - 0.3 * sw)  # room above the crown
+            self.assertGreaterEqual(bottom - 300, MIN_CHEST * sw - 1)  # chest the extension needs
+            self.assertLessEqual(bottom - 300, 1.5 * sw + 1)  # not the whole body
+            w, h = right - left, bottom - top
+            self.assertGreaterEqual(w, 2.4 * sw - 1)  # both sleeves
+            self.assertGreaterEqual(w, h * 3 / 4 - 1)  # at least portrait 3:4
+            self.assertAlmostEqual((left + right) / 2, 500, delta=1)  # centred on the shoulders
+
+    def test_stays_inside_the_photo(self):
+        box = webcam_box(body(nose=(90, 120), shoulders=((20, 220), (180, 220))), 600, 380, random.Random(1))
+        left, top, right, bottom = box
+        self.assertGreaterEqual(left, 0)
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(right, 600)
+        self.assertLessEqual(bottom, 380)
+
+    def test_unusable_people(self):
+        rng = random.Random(0)
+        self.assertIsNone(webcam_box(body(score=0.1), 1000, 1400, rng))  # not seen
+        self.assertIsNone(webcam_box(body(shoulders=((495, 300), (505, 300))), 1000, 1400, rng))  # too small
+        self.assertIsNone(webcam_box(body(nose=(500, 350)), 1000, 1400, rng))  # upside down
+        self.assertIsNone(webcam_box(body(), 1000, 360, rng))  # no chest below the shoulders
+        self.assertIsNone(webcam_box([], 1000, 1400, rng))
+
+
+class NotebookTests(unittest.TestCase):
+    def test_notebook_carries_the_code_and_the_run(self):
+        from build_notebook import notebook
+
+        nb = notebook("pairs", "--clips 10 --pairs 20")
+        json.dumps(nb)  # valid JSON
+        self.assertEqual(nb["metadata"]["kaggle"]["accelerator"], "nvidiaTeslaT4")
+        src = ["".join(c["source"]) for c in nb["cells"]]
+        self.assertIn("!python -u /tmp/tryon/code/distill/kaggle/run.py pairs --clips 10 --pairs 20 2>&1", src[2])
+        self.assertIn("DONE-pairs.json", src[3])
+        data = src[1].split('"""')[1]
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode("".join(data.split()))), mode="r:gz") as t:
+            names = set(t.getnames())
+        for want in ("distill/kaggle/run.py", "distill/make_pairs.py", "distill/train.py", "distill/framing.py", "vton-server/runner.py", "vton-server/student.py"):
+            self.assertIn(want, names)
+        self.assertFalse(any("tests" in n for n in names))
+
+
+if __name__ == "__main__":
+    unittest.main()
