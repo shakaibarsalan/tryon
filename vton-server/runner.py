@@ -22,9 +22,10 @@ import logging
 import os
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from jobs import Job, RenderError
+from live import Busy
 
 log = logging.getLogger("vton-server")
 
@@ -82,6 +83,13 @@ class FakeRunner:
         if job.person is None:
             raise RenderError("provider_error", "Job has no images")
         return job.person  # already a JPEG/PNG/WebP; the fake doesn't re-encode
+
+    def prepare_live(self, garment: bytes, category: str, photo_type: str) -> object:
+        return {"category": category, "photo_type": photo_type, "garment_bytes": len(garment)}
+
+    def render_live(self, prepared: object, person: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:
+        time.sleep(self.seconds / 10)
+        return person, {"prep": 0.0, "render": self.seconds / 10}
 
 
 class FashnRunner:
@@ -271,6 +279,100 @@ class FashnRunner:
         buf = io.BytesIO()
         out.images[0].convert("RGB").save(buf, format="JPEG", quality=92)
         return buf.getvalue()
+
+    # ---- Live sessions (see live.py): the garment once, then one keyframe at a time ----
+
+    def _tensor(self, img):
+        from fashn_vton import pipeline as P
+
+        t = P.normalize_uint8_to_neg1_1(P.numpy_to_torch(img).unsqueeze(0))
+        # As the pipeline does: repeat(1, 1, 1, 1) also gives a one-channel pose map its batch dimension.
+        return t.to(self.pipe.device).repeat(1, 1, 1, 1).to(dtype=self.pipe.inference_dtype)
+
+    def prepare_live(self, garment_bytes: bytes, category: str, photo_type: str) -> object:
+        """The garment half of the pipeline (pipeline.py __call__), done once per session."""
+        import numpy as np
+        import torch
+        from fashn_vton import pipeline as P
+        from PIL import Image
+
+        try:
+            garment = Image.open(io.BytesIO(garment_bytes)).convert("RGB")
+        except Exception:
+            raise RenderError("image_invalid", "The garment image could not be decoded")
+        category = "tops" if category == "auto" else category
+        if not self._lock.acquire(timeout=30):
+            raise Busy()
+        try:
+            with torch.inference_mode():
+                g = np.array(self.pipe.pre_resize(garment, allow_upsampling=False))
+                if photo_type == "auto":
+                    photo_type = "model" if self._people(g) else "flat-lay"
+                pose = P.get_dummy_dw_keypoints() if photo_type == "flat-lay" else self.pipe.pose_model(g[..., ::-1])
+                pose_img = P.draw_pose(pose, g.shape[0], g.shape[1], grayscale=True)
+                coverage = P.CATEGORY_TO_BODY_COVERAGE.get(category)
+                labels = [P.FASHN_LABELS_TO_IDS[label] for label in P.BODY_COVERAGE_TO_FASHN_LABELS.get(coverage)]
+                garment_img = P.create_garment_image(
+                    img_np=g,
+                    seg_pred=self.pipe.hp_model.predict(g),
+                    labels_to_segment_indices=labels,
+                    disable_masking=photo_type == "flat-lay",
+                )
+                return {
+                    "category": category,
+                    "photo_type": photo_type,
+                    "garment": self._tensor(self.pipe.resize_pad_fn(garment_img)),
+                    "garment_pose": self._tensor(self.pipe.resize_pad_fn(pose_img, interpolation=P.cv2.INTER_NEAREST_EXACT)),
+                    "label": torch.tensor([self.pipe.CATEGORY_TO_LABEL[category]], device=self.pipe.device),
+                }
+        finally:
+            self._lock.release()
+
+    def render_live(self, prepared: object, person_bytes: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:
+        """The person half for one keyframe. Segmentation-free, as the jobs run: the person's human
+        parsing would be thrown away (create_clothing_agnostic_image returns the image unchanged),
+        so it isn't run. A keyframe never waits behind a job: the GPU being busy is an answer."""
+        import numpy as np
+        import torch
+        from fashn_vton import pipeline as P
+        from PIL import Image
+
+        try:
+            person = Image.open(io.BytesIO(person_bytes)).convert("RGB")
+        except Exception:
+            raise RenderError("image_invalid", "The keyframe could not be decoded")
+        if not self._lock.acquire(timeout=0.05):
+            raise Busy()
+        try:
+            with torch.inference_mode():
+                t0 = time.time()
+                p = np.array(self.pipe.pre_resize(person, allow_upsampling=False))
+                pose_img = P.draw_pose(self.pipe.pose_model(p[..., ::-1]), p.shape[0], p.shape[1], grayscale=True)
+                ca = self._tensor(self.pipe.resize_pad_fn(p, mem_padding=True))
+                person_pose = self._tensor(self.pipe.resize_pad_fn(pose_img, interpolation=P.cv2.INTER_NEAREST_EXACT))
+                t1 = time.time()
+                # One seed for the whole session: consecutive keyframes of the same garment then
+                # look alike, which keeps the switch between them small.
+                torch.manual_seed(seed)
+                self._model_calls = 0
+                images = self.pipe._sample(
+                    ca_images=ca,
+                    garment_images=prepared["garment"],
+                    person_poses=person_pose,
+                    garment_poses=prepared["garment_pose"],
+                    garment_categories=prepared["label"],
+                    num_timesteps=steps,
+                    guidance_scale=max(1.0, self.guidance),
+                    skip_cfg_last_n_steps=1,
+                    use_tqdm=False,
+                )
+                out = self.pipe.resize_pad_fn.unpad(images[0])
+                t2 = time.time()
+        finally:
+            self._lock.release()
+        buf = io.BytesIO()
+        out.convert("RGB").save(buf, format="JPEG", quality=90)
+        return buf.getvalue(), {"prep": t1 - t0, "render": t2 - t1}
 
     def _empty_cache(self) -> None:
         try:
