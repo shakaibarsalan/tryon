@@ -15,7 +15,7 @@ import math
 import random
 from typing import Optional, Sequence, Tuple
 
-NOSE, L_SHOULDER, R_SHOULDER = 0, 5, 6
+NOSE, L_SHOULDER, R_SHOULDER, L_WRIST, R_WRIST = 0, 5, 6, 9, 10
 SEEN = 0.3  # keypoint score that counts as visible (runner.VISIBLE)
 MIN_CHEST = 0.6  # framing.ts MIN_CHEST: shoulder widths of chest the extension needs below the shoulders
 ARMS = 2.4  # framing.ts: crop width in shoulder widths, so the sleeves stay inside
@@ -42,6 +42,29 @@ def webcam_box(points: Sequence[Sequence[float]], width: int, height: int, rng: 
     w = min(float(width), max((bottom - top) * 3 / 4, ARMS * sw))
     left = min(max(mx - w / 2, 0.0), width - w)
     return int(round(left)), int(round(top)), int(round(left + w)), int(round(bottom))
+
+
+def snapshot_box(points: Sequence[Sequence[float]], width: int, height: int) -> Optional[Tuple[int, int, int, int]]:
+    """The crop the extension sends from a whole webcam frame (framing.ts planSnapshot, with COCO
+    keypoints): full height, centred on the shoulders, max(3:4, 2.4 shoulder widths) wide. None where
+    the extension would ask the person to change something first: shoulders unseen, not facing the
+    camera, a hand raised above the shoulders, or too little chest in view."""
+    if len(points) <= R_WRIST:
+        return None
+    ls, rs, nose = points[L_SHOULDER], points[R_SHOULDER], points[NOSE]
+    if min(ls[2], rs[2]) < SEEN:
+        return None
+    sw = math.hypot(ls[0] - rs[0], ls[1] - rs[1])
+    mx, my = (ls[0] + rs[0]) / 2, (ls[1] + rs[1]) / 2
+    if sw < 1 or (nose[2] >= SEEN and not min(ls[0], rs[0]) <= nose[0] <= max(ls[0], rs[0])):
+        return None
+    if any(points[i][2] >= SEEN and points[i][1] < my for i in (L_WRIST, R_WRIST)):
+        return None
+    if height - my < MIN_CHEST * sw:
+        return None
+    w = min(width, max(round(height * 3 / 4), round(sw * ARMS)))
+    left = round(min(max(mx - w / 2, 0), width - w))
+    return left, 0, left + w, height
 
 
 def facing_camera(points: Sequence[Sequence[float]]) -> bool:

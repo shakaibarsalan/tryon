@@ -145,6 +145,8 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--split", default="train", help="train or test (ViViD's own split)")
     p.add_argument("--workers", type=int, default=8, help="clips read at once")
+    p.add_argument("--categories", default="upper_body,dresses,lower_body", help="ViViD categories to sample")
+    p.add_argument("--garments-only", action="store_true", help="skip the videos (people come from elsewhere)")
     args = p.parse_args()
 
     remote = HttpRangeFile(args.url)
@@ -159,9 +161,11 @@ def main() -> int:
 
     have = set(names)
     rng = random.Random(args.seed)
-    share = {"upper_body": 0.6, "dresses": 0.2, "lower_body": 0.2}
+    wanted = [c for c in args.categories.split(",") if c in CATEGORY]
+    weight = {"upper_body": 0.6, "dresses": 0.2, "lower_body": 0.2}
+    share = {c: weight[c] / sum(weight[w] for w in wanted) for c in wanted}
     chosen = []
-    for cat in CATEGORY:
+    for cat in wanted:
         pairs = [
             (cat, v, c)
             for v, c in parse_pairs(z.read(f"ViViD/{cat}/{args.split}_pairs.txt").decode("utf-8", "replace"))
@@ -194,7 +198,7 @@ def main() -> int:
                 f.write(data)
             os.replace(gpath + ".part", gpath)
         stem = os.path.join(args.out, "persons", f"{cat}-{os.path.splitext(video)[0]}")
-        if not os.path.exists(f"{stem}-0.jpg"):
+        if not args.garments_only and not os.path.exists(f"{stem}-0.jpg"):
             frames = frames_from_video(archive().read(f"ViViD/{cat}/videos/{video}"), args.frames, clip_rng)
             for j, (_, frame) in enumerate(frames):
                 cv2.imwrite(f"{stem}-{j}.jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])

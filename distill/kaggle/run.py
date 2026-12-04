@@ -4,12 +4,15 @@ build_notebook.py embeds this checkout's code in a notebook that calls one of:
 
     python distill/kaggle/run.py smoke                       # ~25 min: timings and an fp16 check
     python distill/kaggle/run.py pairs --clips 400 --pairs 1200 --hours 10
+    python distill/kaggle/run.py people --people 800 --pairs 1200 --start 100000 --hours 8
     python distill/kaggle/run.py train --iters 2000 --hours 10
 
 pairs: fetches a ViViD sample, makes teacher pairs on every GPU until --hours, and packs them into
 /kaggle/working/pairs-<tag>-NN.tar (a notebook's output is kept after the session ends).
 train: unpacks every pairs-*.tar under /kaggle/input (add the pairs notebook's output as an input),
 carries on from a run/ found there, and trains on all GPUs. Outputs go to /kaggle/working/run.
+people: makes webcam-style people with faces (make_people.py), fetches ViViD's tops only, and makes
+pairs from those (packed the same way; use a --start range of its own).
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
 """
 
@@ -36,6 +39,7 @@ UPSTREAM_COMMIT = "7c0f10a"  # the commit the Mac's render server runs
 # Exact versions, each released more than a week before use (project rule).
 PIP = ["onnxruntime-gpu==1.32.0"]
 PIP_NO_DEPS = ["fashn-human-parser==0.1.1", "lpips==0.1.4", "einops==0.8.2"]
+PIP_PEOPLE = ["diffusers==0.43.0", "accelerate==1.16.0"]
 
 TMP = "/tmp/tryon"
 WORK = os.environ.get("TRYON_WORK", "/kaggle/working")
@@ -61,7 +65,7 @@ def gpus() -> int:
     return torch.cuda.device_count()
 
 
-def setup() -> None:
+def setup(extra_pip=()) -> None:
     t0 = time.time()
     try:
         importlib.metadata.version("onnxruntime")  # the CPU build shadows onnxruntime-gpu
@@ -70,6 +74,8 @@ def setup() -> None:
         pass
     sh([sys.executable, "-m", "pip", "install", "-q", *PIP])
     sh([sys.executable, "-m", "pip", "install", "-q", "--no-deps", *PIP_NO_DEPS])
+    if extra_pip:
+        sh([sys.executable, "-m", "pip", "install", "-q", *extra_pip])
     src = os.path.join(TMP, "fashn-vton-1.5")
     if not os.path.isdir(src):
         sh(["git", "clone", "-q", UPSTREAM, src])
@@ -107,20 +113,34 @@ def run_all(jobs) -> None:
         raise SystemExit("; ".join(failed))
 
 
-def fetch(clips: int, frames: int, seed: int) -> str:
+def fetch(clips: int, frames: int, seed: int, extra=()) -> str:
     out = os.path.join(TMP, "vivid")
-    sh([sys.executable, os.path.join(DISTILL, "fetch_vivid.py"), "--out", out, "--clips", str(clips), "--frames", str(frames), "--seed", str(seed)], env=env())
+    sh([sys.executable, os.path.join(DISTILL, "fetch_vivid.py"), "--out", out, "--clips", str(clips), "--frames", str(frames), "--seed", str(seed), *extra], env=env())
     return out
 
 
-def make_pairs(vivid: str, out: str, pairs: int, start: int, deadline: float, extra=(), devices=None) -> None:
+def make_people(count: int, deadline: float) -> str:
+    out = os.path.join(TMP, "people")
+    n = max(1, gpus())
+    run_all([
+        (f"gpu{k}", [sys.executable, os.path.join(DISTILL, "make_people.py"), "--out", out, "--count", str(count), "--shard", f"{k}/{n}", "--deadline", str(deadline)], env(CUDA_VISIBLE_DEVICES=k))
+        for k in range(n)
+    ])
+    sample = os.path.join(WORK, "people-sample")
+    os.makedirs(sample, exist_ok=True)
+    for f in sorted(glob.glob(os.path.join(out, "*.jpg")))[:16] + glob.glob(os.path.join(out, "prompts-*.jsonl")):
+        shutil.copy(f, sample)
+    return out
+
+
+def make_pairs(vivid: str, out: str, pairs: int, start: int, deadline: float, extra=(), devices=None, persons=None, garments=None) -> None:
     devices = list(range(gpus())) if devices is None else devices
     n = len(devices)
     jobs = []
     for k, dev in enumerate(devices):
         cmd = [
             sys.executable, os.path.join(DISTILL, "make_pairs.py"),
-            "--persons", os.path.join(vivid, "persons"), "--garments", os.path.join(vivid, "garments"),
+            "--persons", persons or os.path.join(vivid, "persons"), "--garments", garments or os.path.join(vivid, "garments"),
             "--out", out, "--pairs", str(pairs), "--start", str(start), "--shard", f"{k}/{n}",
             "--dtype", "float16", "--photo-type", "flat-lay", "--webcam", "0.6", "--deadline", str(deadline),
             *TEACHER, *extra,
@@ -199,13 +219,14 @@ def smoke(args) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "train"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train"])
     p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
     p.add_argument("--clips", type=int, default=0)
     p.add_argument("--frames", type=int, default=3)
     p.add_argument("--pairs", type=int, default=1200)
     p.add_argument("--start", type=int, default=0, help="first pair index (use a new range for each pairs session)")
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--people", type=int, default=800, help="people to generate (people mode)")
     p.add_argument("--iters", type=int, default=2000)
     p.add_argument("--train-args", default="", help="more train.py arguments, as one string")
     args = p.parse_args()
@@ -213,7 +234,7 @@ def main() -> int:
     began = time.time()
     deadline = began + args.hours * 3600
     os.makedirs(WORK, exist_ok=True)
-    setup()
+    setup(PIP_PEOPLE if args.mode == "people" else ())
     if args.mode == "smoke":
         result = smoke(args)
     elif args.mode == "pairs":
@@ -223,6 +244,15 @@ def main() -> int:
         pack(out, f"{args.start:06d}")
         secs = pair_seconds(out)
         result = {"pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
+    elif args.mode == "people":
+        # About an eighth of the budget for the people (SDXL-Lightning: a few seconds each).
+        people = make_people(args.people, began + args.hours * 3600 / 8)
+        vivid = fetch(args.clips or 600, 0, args.seed, ["--categories", "upper_body", "--garments-only"])
+        out = os.path.join(TMP, "pairs")
+        make_pairs(vivid, out, args.pairs, args.start, deadline, persons=people, garments=os.path.join(vivid, "garments", "tops"))
+        pack(out, f"{args.start:06d}")
+        secs = pair_seconds(out)
+        result = {"people": len(glob.glob(os.path.join(people, "*.jpg"))), "pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
     else:
         data = os.path.join(TMP, "pairs")
         os.makedirs(data, exist_ok=True)

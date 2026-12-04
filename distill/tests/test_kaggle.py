@@ -63,6 +63,34 @@ class WebcamBoxTests(unittest.TestCase):
         self.assertIsNone(webcam_box([], 1000, 1400, rng))
 
 
+class SnapshotBoxTests(unittest.TestCase):
+    """framing.snapshot_box against the extension's planSnapshot rules (framing.ts)."""
+
+    def frame(self, wrist_y=650.0, nose_x=640.0):
+        pts = [(0.0, 0.0, 0.0)] * 17
+        pts[0] = (nose_x, 260.0, 0.9)
+        pts[5] = (760.0, 420.0, 0.9)  # left shoulder, on the picture's right
+        pts[6] = (520.0, 420.0, 0.9)
+        pts[9] = (780.0, wrist_y, 0.9)
+        pts[10] = (500.0, wrist_y, 0.9)
+        return pts
+
+    def test_full_height_centred_on_the_shoulders(self):
+        from framing import snapshot_box
+
+        left, top, right, bottom = snapshot_box(self.frame(), 1280, 720)
+        self.assertEqual((top, bottom), (0, 720))
+        self.assertEqual(right - left, max(round(720 * 3 / 4), round(240 * 2.4)))  # 576 wide
+        self.assertAlmostEqual((left + right) / 2, 640, delta=1)
+
+    def test_refuses_what_the_extension_refuses(self):
+        from framing import snapshot_box
+
+        self.assertIsNone(snapshot_box(self.frame(wrist_y=300), 1280, 720))  # hand up by the face
+        self.assertIsNone(snapshot_box(self.frame(nose_x=900), 1280, 720))  # turned away
+        self.assertIsNone(snapshot_box(self.frame(), 1280, 500))  # no chest in view
+
+
 class FacingAndPaddingTests(unittest.TestCase):
     def test_facing_camera(self):
         from framing import facing_camera

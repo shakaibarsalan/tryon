@@ -11,7 +11,8 @@ pose, category), the seed, and the teacher's image. Preprocessing is the render 
 
 Garments: one folder per category (tops/, bottoms/, one-pieces/); loose files count as tops.
 With --webcam, that share of the tops pairs crops the person like a laptop camera at a desk
-(framing.py), as Live AI sees people. Resumable: samples already written are skipped, so a run can stop and go on later (Kaggle sessions
+(framing.py), as Live AI sees people. Landscape person pictures are webcam frames (make_people.py):
+they get the extension's own snapshot crop, and are skipped where it would refuse them. Resumable: samples already written are skipped, so a run can stop and go on later (Kaggle sessions
 end after 12 h). Shards split the work between GPUs or machines.
 """
 
@@ -28,7 +29,7 @@ import time
 import numpy as np
 
 from common import CATEGORIES, default_device, list_images, noise_for, save_sample, to_uint8
-from framing import facing_camera, webcam_box, webcam_quality
+from framing import facing_camera, snapshot_box, webcam_box, webcam_quality
 
 
 def garment_list(root: str):
@@ -124,8 +125,9 @@ def main() -> int:
             points = main_keypoints(runner, full)
             if not points or not facing_camera(points):  # catwalk videos turn round
                 continue
-            if webcam:
-                box = webcam_box(points, full.shape[1], full.shape[0], rng)
+            frame = full.shape[1] > full.shape[0]  # a whole webcam frame: crop it as the extension does
+            if frame or webcam:
+                box = snapshot_box(points, full.shape[1], full.shape[0]) if frame else webcam_box(points, full.shape[1], full.shape[0], rng)
                 if box is None:
                     continue
                 buf = io.BytesIO()
@@ -138,6 +140,7 @@ def main() -> int:
             rgb = np.array(runner.pipe.pre_resize(img, allow_upsampling=False))
             if body_problem(cat, runner._people(rgb)) is None:
                 person = raw
+                framing = "frame" if frame else "crop" if webcam else "full"
                 break
         if person is None:
             skipped += 1
@@ -171,7 +174,7 @@ def main() -> int:
         }
         save_sample(path, sample)
         secs = time.time() - t0
-        index.write(json.dumps({"i": i, "person": os.path.relpath(ppath, args.persons), "garment": os.path.relpath(gpath, args.garments), "category": cat, "photo_type": g["photo_type"], "webcam": webcam, "seed": seed, "steps": args.steps, "guidance": args.guidance, "seconds": round(secs, 2)}) + "\n")
+        index.write(json.dumps({"i": i, "person": os.path.relpath(ppath, args.persons), "garment": os.path.relpath(gpath, args.garments), "category": cat, "photo_type": g["photo_type"], "framing": framing, "seed": seed, "steps": args.steps, "guidance": args.guidance, "seconds": round(secs, 2)}) + "\n")
         index.flush()
         made += 1
         if made <= args.previews:

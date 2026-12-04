@@ -96,7 +96,7 @@ def notebook(mode: str, run_args: str, root: str = ROOT) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "train"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train"])
     p.add_argument("--run-args", default="", help="more run.py arguments, as one string")
     p.add_argument("-o", "--out", required=True)
     args = p.parse_args()
