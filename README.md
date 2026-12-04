@@ -17,7 +17,7 @@ See clothes from any online store on you before you buy: live on your camera, or
 
 You're on a store page and you like a kurta. Click the Try-On icon and you get two ways to see it on you:
 
-- **Live mirror.** Your camera opens in the side panel. Press "Make it real": an AI model draws you wearing the garment from one camera frame (about a minute on a MacBook Pro M1 Pro, free, on the Mac itself), and then the mirror shows you in that AI version, live. It follows your shoulders and arms as you move, your own shirt is taken off where the new one doesn't cover it, and your face and hands stay in front. The camera picture never leaves your computer; only the one frame goes to the AI.
+- **Live mirror.** Your camera opens in the side panel. Press "Make it real": an AI model draws you wearing the garment from one camera frame (about a minute on a MacBook Pro M1 Pro, free, on the Mac itself), and then the mirror shows you in that AI version, live. It follows your shoulders and arms as you move, your own shirt is taken off where the new one doesn't cover it, and your face and hands stay in front. The camera picture stays on your computer; only the one frame goes to the AI. Live AI (beta, off until you turn it on) keeps sending one frame at a time to our own render server and wears each new AI picture as it comes back.
 - **AI photo.** "Try it on" with a saved photo makes the same AI picture without the camera.
 
 Your photo and results stay in your browser.

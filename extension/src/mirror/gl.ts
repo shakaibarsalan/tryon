@@ -67,7 +67,8 @@ void main() {
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
-uniform sampler2D uVideo, uMask, uPlate, uLayer, uAux, uClothes, uRender;
+uniform sampler2D uVideo, uMask, uPlate, uLayer, uAux, uClothes, uRender, uPrevLayer;
+uniform float uFade; // 1 = the current garment only; below 1, the previous one still shows (cross-fade)
 uniform vec4 uCrop;
 uniform bool uHasRender;
 uniform vec4 uRenderCrop; // where the AI render's photo was taken from (video uv: x, y, w, h)
@@ -227,6 +228,8 @@ void main() {
   float cat = uHasMask ? catAt(vuv) : 0.0;
   vec2 p = uv * uSize;
   vec4 g = uGarmentOn ? texture(uLayer, fuv) : vec4(0.0);
+  // A new AI keyframe blends in over a few frames instead of popping (premultiplied colours mix).
+  if (uFade < 1.0) g = mix(texture(uPrevLayer, fuv), g, uFade);
   float torsoW = uGarmentOn ? texture(uAux, fuv).r : 0.0;
   float l = lum(cam);
   float lb = max(lum(blur), 0.03);
@@ -340,6 +343,16 @@ function texture(gl: WebGL2RenderingContext, filter: number = gl.LINEAR): WebGLT
   return t;
 }
 
+interface GarmentSlot {
+  tex: WebGLTexture;
+  vao: WebGLVertexArrayObject | null;
+  pos: WebGLBuffer | null;
+  buffers: WebGLBuffer[];
+  count: number;
+}
+
+const emptySlot = (tex: WebGLTexture): GarmentSlot => ({ tex, vao: null, pos: null, buffers: [], count: 0 });
+
 export interface Capsule {
   a: Pt;
   b: Pt;
@@ -377,6 +390,9 @@ export interface FrameInput {
   renderShift?: { x: number; y: number } | null;
   /** 0..1: how much of the garment (and the take-off under it) to draw. */
   garmentOpacity?: number;
+  /** While a new garment fades in (0..1), the previous one's mesh positions; 1 or absent = no fade. */
+  fade?: number;
+  prevPositions?: Float32Array | null;
   mirrored: boolean;
   takeOff: boolean;
   /** Show the body mask instead of the picture (developer view). */
@@ -408,7 +424,11 @@ export class MirrorRenderer {
   /** How much of the camera's folds go onto the garment (0..1). */
   private fold = 0.8;
   private frameNo = 0;
-  private readonly garmentTex: WebGLTexture;
+  /** The garment being drawn, and the one before it while a new one fades in. */
+  private cur: GarmentSlot;
+  private prev: GarmentSlot;
+  private readonly prevLayerTex: WebGLTexture;
+  private readonly prevLayerFbo: WebGLFramebuffer;
   private readonly renderTex: WebGLTexture;
   /** Where in the camera frame (video px) the AI render's photo was taken, while one is worn. */
   private renderCrop: { sx: number; sy: number; sw: number; sh: number } | null = null;
@@ -421,9 +441,6 @@ export class MirrorRenderer {
   private plateReady = false;
   private width = 0;
   private height = 0;
-  private meshVao: WebGLVertexArrayObject | null = null;
-  private meshPos: WebGLBuffer | null = null;
-  private meshCount = 0;
   private readonly pixel = new Uint8Array(4);
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -449,7 +466,10 @@ export class MirrorRenderer {
     this.videoTex = texture(gl, gl.LINEAR_MIPMAP_LINEAR);
     this.maskTex = texture(gl, gl.NEAREST);
     this.clothesTex = texture(gl, gl.LINEAR_MIPMAP_LINEAR);
-    this.garmentTex = texture(gl);
+    this.cur = emptySlot(texture(gl));
+    this.prev = emptySlot(texture(gl));
+    this.prevLayerTex = texture(gl);
+    this.prevLayerFbo = gl.createFramebuffer()!;
     this.renderTex = texture(gl);
     this.plates = [texture(gl), texture(gl)];
     this.plateFbos = [gl.createFramebuffer()!, gl.createFramebuffer()!];
@@ -472,13 +492,15 @@ export class MirrorRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.plateFbos[i]!);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.plates[i]!, 0);
     }
-    for (const t of [this.layerTex, this.auxTex]) {
+    for (const t of [this.layerTex, this.auxTex, this.prevLayerTex]) {
       gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.layerTex, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.auxTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.prevLayerFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.prevLayerTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.plateReady = false;
   }
@@ -501,14 +523,20 @@ export class MirrorRenderer {
    * this person, which already has its own folds and light, so the camera's folds aren't laid on it
    * (they'd print the old shirt's collar and buttons onto the new one).
    */
-  setGarment(image: HTMLCanvasElement | null, mesh: MeshData | null, fitted = false): void {
+  setGarment(image: HTMLCanvasElement | null, mesh: MeshData | null, fitted = false, keepPrevious = false): void {
     const gl = this.gl;
     this.fold = fitted ? 0 : 0.8;
-    if (!image || !mesh) {
-      this.meshCount = 0;
-      return;
+    // With keepPrevious the garment on now moves to the second slot, to fade out under the new one
+    // (Live AI keyframes); otherwise whatever was there goes.
+    const old = this.prev;
+    if (keepPrevious && this.cur.count) {
+      this.prev = this.cur;
+      this.cur = old;
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.garmentTex);
+    this.freeMesh(this.cur);
+    if (!keepPrevious) this.freeMesh(this.prev);
+    if (!image || !mesh) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.cur.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     const vao = gl.createVertexArray()!;
@@ -520,17 +548,45 @@ export class MirrorRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, data, usage);
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      this.cur.buffers.push(buf);
       return buf;
     };
-    this.meshPos = attrib("aPos", new Float32Array(mesh.uv.length), 2, gl.DYNAMIC_DRAW);
+    this.cur.pos = attrib("aPos", new Float32Array(mesh.uv.length), 2, gl.DYNAMIC_DRAW);
     attrib("aUv", mesh.uv, 2, gl.STATIC_DRAW);
     attrib("aTorso", mesh.torsoness, 1, gl.STATIC_DRAW);
     const ib = gl.createBuffer()!;
+    this.cur.buffers.push(ib);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    this.meshVao = vao;
-    this.meshCount = mesh.indices.length;
+    this.cur.vao = vao;
+    this.cur.count = mesh.indices.length;
+  }
+
+  /** Lets the GPU memory of a garment's mesh go (its texture is reused). */
+  private freeMesh(slot: GarmentSlot): void {
+    const gl = this.gl;
+    for (const b of slot.buffers) gl.deleteBuffer(b);
+    if (slot.vao) gl.deleteVertexArray(slot.vao);
+    slot.buffers = [];
+    slot.vao = null;
+    slot.pos = null;
+    slot.count = 0;
+  }
+
+  /** Draws one garment's skinned mesh into the bound framebuffer. */
+  private drawMesh(slot: GarmentSlot, positions: Float32Array): void {
+    const gl = this.gl;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.meshProg);
+    gl.uniform2f(gl.getUniformLocation(this.meshProg, "uSize"), this.width, this.height);
+    this.bind(this.meshProg, "uGarment", 0, slot.tex);
+    gl.bindVertexArray(slot.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, slot.pos);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, positions);
+    gl.drawElements(gl.TRIANGLES, slot.count, gl.UNSIGNED_SHORT, 0);
+    gl.disable(gl.BLEND);
   }
 
   /** Blocks until the GPU has drawn the frame. Only for the developer timings (#mirror-profile). */
@@ -598,21 +654,20 @@ export class MirrorRenderer {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const garmentOn = !!(f.positions && this.meshVao && this.meshCount && this.meshPos);
-    if (garmentOn) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.useProgram(this.meshProg);
-      gl.uniform2f(gl.getUniformLocation(this.meshProg, "uSize"), this.width, this.height);
-      this.bind(this.meshProg, "uGarment", 0, this.garmentTex);
-      gl.bindVertexArray(this.meshVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.meshPos);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, f.positions!);
-      gl.drawElements(gl.TRIANGLES, this.meshCount, gl.UNSIGNED_SHORT, 0);
-      gl.disable(gl.BLEND);
-    }
+    const garmentOn = !!(f.positions && this.cur.vao && this.cur.count && this.cur.pos);
+    if (garmentOn) this.drawMesh(this.cur, f.positions!);
     gl.bindTexture(gl.TEXTURE_2D, this.layerTex);
     gl.generateMipmap(gl.TEXTURE_2D);
+    // 2b. While a new garment fades in, the previous one, into its own layer.
+    const fade = f.fade !== undefined && f.fade < 1 && f.prevPositions && this.prev.count ? Math.max(0, f.fade) : 1;
+    if (fade < 1) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.prevLayerFbo);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawMesh(this.prev, f.prevPositions!);
+    } else if (this.prev.count && f.fade !== undefined && f.fade >= 1) {
+      this.freeMesh(this.prev); // the fade is over
+    }
 
     // 3. Composite to the canvas.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -626,7 +681,9 @@ export class MirrorRenderer {
     this.bind(p, "uAux", 4, this.auxTex);
     this.bind(p, "uClothes", 5, this.clothesTex);
     this.bind(p, "uRender", 6, this.renderTex);
+    this.bind(p, "uPrevLayer", 7, this.prevLayerTex);
     const u = (name: string) => gl.getUniformLocation(p, name);
+    gl.uniform1f(u("uFade"), fade);
     const rc = this.renderCrop;
     gl.uniform1i(u("uHasRender"), rc && this.fold === 0 ? 1 : 0);
     gl.uniform4f(u("uRenderCrop"), ...(rc ? ([rc.sx / vw, rc.sy / vh, rc.sw / vw, rc.sh / vh] as const) : ([0, 0, 1, 1] as const)));

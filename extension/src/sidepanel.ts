@@ -2,8 +2,9 @@
 import { LIMITS, normalizeCategory, type AccountQuota, type Category, type RenderJob, type RenderRequest, type ServerConfig } from "@tryon/shared";
 import { createApiClient, TryOnApiError } from "./lib/api";
 import { CameraCapture, cameraErrorKind, cameraErrorText, cameraPermissionState, openCameraStream } from "./lib/camera-capture";
-import { API_BASE, BRAND, CONSENT_VERSION, IS_DEV, LINKS, WEB_BASE } from "./lib/config";
-import { dataUrlToBlob, extensionForMime, parseDataUrl } from "./lib/dataurl";
+import { API_BASE, BRAND, CONSENT_VERSION, IS_DEV, LINKS, LIVE_BASE, WEB_BASE } from "./lib/config";
+import { blobToDataUrl, dataUrlToBlob, extensionForMime, parseDataUrl } from "./lib/dataurl";
+import { LiveClient, LiveError, LiveLoop, type LiveStats } from "./lib/live";
 import { clearAll, deletePhoto, deleteResult, getPhoto, listResults, putResult, type PersonPhoto, type StoredResult } from "./lib/db";
 import { parseDropUrl } from "./lib/drop";
 import { friendlyError } from "./lib/errors";
@@ -347,6 +348,7 @@ function onGarmentChanged(next: GarmentState | undefined): void {
   const prev = ui.garment;
   ui.garment = next;
   if (!next || next.id !== prev?.id) {
+    void stopLive();
     ui.categoryOverride = false;
     if (next) $<HTMLSelectElement>("garment-category").value = categoryFor(next);
     hideTryError();
@@ -452,16 +454,13 @@ let mirror: MirrorSession | undefined;
 let mirrorStarting = false;
 
 function closeMirror(): void {
+  void stopLive();
   mirror?.stop();
   mirror = undefined;
   $("mirror").hidden = true;
   $("mirror-btn").hidden = false;
 }
 
-/**
- * AI renders of you made from the mirror ("Make it real"), by garment and category, for as long as the
- * panel is open. The mirror wears these instead of the product photo: they already fit your body.
- */
 /** What the mirror was last asked to show, so an identical request isn't repeated. */
 let mirrorShows: { session: MirrorSession; dataUrl: string; category: string; long: boolean; result: "fitted" | "waiting" } | null = null;
 
@@ -486,7 +485,8 @@ async function syncMirrorGarment(): Promise<"fitted" | "waiting" | false> {
   const key = fittedKey(g.id, category);
   const render = fittedRenders.get(key);
   const product = { dataUrl: g.dataUrl, category, long: isLongTop(g.title) };
-  const spec = render ? { ...product, dataUrl: render.dataUrl, fitted: true, snap: render.snap } : product;
+  // Live AI keyframes blend in over the one before; anything else replaces it at once.
+  const spec = render ? { ...product, dataUrl: render.dataUrl, fitted: true, snap: render.snap, fadeIn: !!live } : product;
   // The garment's state changes for other reasons too (a sharper image, its page, its status):
   // asking for what the mirror already shows would redo the whole cut-out of an AI render, which on
   // a busy computer held the panel up for over a minute.
@@ -593,7 +593,98 @@ async function makeItReal(): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Live AI: keyframes to the render server, each render worn by the mirror as it comes back (lib/live.ts)
+
+/** The running Live AI session, for one garment and type. */
+let live: { client: LiveClient; loop: LiveLoop; garmentId: string; key: string } | null = null;
+/** Bumped by every start and stop, so a session that finishes opening after either lets go of itself. */
+let liveGen = 0;
+
+function setLiveStatus(text: string | undefined): void {
+  setText("live-status", text);
+  $("live-status").hidden = !text;
+}
+
+function liveRate(s: LiveStats): string {
+  const secs = (s.lastMs / 1000).toFixed(s.lastMs < 10_000 ? 1 : 0);
+  return `Live AI: a new picture every ${secs} s (${s.rendersPerMinute} in the last minute).`;
+}
+
+async function startLive(): Promise<void> {
+  const session = mirror;
+  const g = ui.garment;
+  const toggle = $<HTMLInputElement>("live-toggle");
+  if (!session || !g || g.status !== "ready" || !g.dataUrl) {
+    toggle.checked = false;
+    setLiveStatus("Open the camera and pick a garment first.");
+    return;
+  }
+  const gen = ++liveGen;
+  const previous = live;
+  live = null;
+  if (previous) await endLive(previous);
+  const apiCategory = selectedCategory();
+  const category = mirrorCategory(apiCategory, g.categoryGuess);
+  const key = fittedKey(g.id, category);
+  const client = new LiveClient({ base: LIVE_BASE });
+  setLiveStatus("Live AI: getting the garment ready…");
+  try {
+    await client.start(await garmentForRender(g.dataUrl), apiCategory);
+  } catch (e) {
+    if (gen !== liveGen) return;
+    toggle.checked = false;
+    setLiveStatus(`Live AI couldn't start: ${errorText(e)}`);
+    return;
+  }
+  // Toggled off (or on again), closed or changed garment while the session opened.
+  if (gen !== liveGen || !toggle.checked || mirror !== session || ui.garment?.id !== g.id) {
+    void client.stop();
+    return;
+  }
+  setLiveStatus("Live AI: making the first picture…");
+  const loop = new LiveLoop({
+    client,
+    takeKeyframe: () => session.keyframe(category),
+    wear: async (render, snap) => {
+      if (live?.loop !== loop) return;
+      fittedRenders.set(key, { dataUrl: await blobToDataUrl(render, "image/jpeg"), snap });
+      await syncMirrorGarment();
+    },
+    onStats: (s) => setLiveStatus(liveRate(s)),
+    onError: (e) => {
+      // The server lost the session (restarted, or it expired): this loop can't go on.
+      if (e instanceof LiveError && e.code === "not_found") {
+        if (live?.loop === loop) void stopLive().then(() => setLiveStatus("Live AI stopped: the render server restarted. Turn it on again to continue."));
+        return;
+      }
+      setLiveStatus(`Live AI: ${errorText(e)} Trying again…`);
+    },
+  });
+  live = { client, loop, garmentId: g.id, key };
+  loop.start();
+}
+
+/** Stops Live AI, or one still opening (startLive sees the switch is off and lets go of it). */
+async function stopLive(): Promise<void> {
+  liveGen++;
+  const running = live;
+  live = null;
+  $<HTMLInputElement>("live-toggle").checked = false;
+  setLiveStatus(undefined);
+  if (running) await endLive(running);
+}
+
+/** Ends the server session at once (a render in flight there is dropped) and waits for the loop. */
+async function endLive(running: NonNullable<typeof live>): Promise<void> {
+  await Promise.all([running.loop.stop(), running.client.stop()]);
+}
+
 function wireMirror(): void {
+  $<HTMLInputElement>("live-toggle").addEventListener("change", (e) => {
+    if ((e.target as HTMLInputElement).checked) void startLive();
+    else void stopLive();
+  });
   $("mirror-btn").addEventListener("click", () => void openMirror());
   $("mirror-close").addEventListener("click", () => closeMirror());
   $("mirror-real").addEventListener("click", () => void makeItReal());
@@ -601,7 +692,12 @@ function wireMirror(): void {
     showScreen("room");
     void openMirror();
   });
-  $("garment-category").addEventListener("change", () => void syncMirrorGarment());
+  $("garment-category").addEventListener("change", () => {
+    // Live AI renders as one type: a new type needs a new session.
+    if (live || $<HTMLInputElement>("live-toggle").checked)
+      void stopLive().then(() => setLiveStatus("Live AI stopped: the garment type changed. Turn it on again to continue."));
+    void syncMirrorGarment();
+  });
 }
 
 // ---------------------------------------------------------------------------------------------

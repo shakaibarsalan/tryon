@@ -27,6 +27,7 @@
       </div>
       <ul class="facts">
         <li><span class="dot"></span><span><strong>Your photo is saved in this browser.</strong> It is sent to our AI provider only when you press "Try it on", and deleted there within an hour.</span></li>
+        <li><span class="dot"></span><span><strong>The camera stays here</strong> unless you turn on Live AI, which sends one frame at a time to our render server while it's on. Nothing from it is stored.</span></li>
         <li><span class="dot"></span><span><strong>No account, no tracking.</strong> We don't collect your browsing history.</span></li>
         <li><span class="dot"></span><span><strong>Free try-ons</strong> to start, no card needed.</span></li>
       </ul>
@@ -136,10 +137,19 @@
           <p id="mirror-status" class="mirror-status" role="status">Starting the camera…</p>
           <span id="mirror-fps" class="mirror-fps" hidden></span>
         </div>
-        <p class="fine">Runs on this device. The camera isn't recorded or sent anywhere. "Make it real" saves one frame as your photo, makes an AI try-on from it, and then the mirror shows that version on you.</p>
+        <p class="fine">Runs on this device. The camera isn't recorded, and nothing is sent unless you press "Make it real" (one frame, which becomes your photo and an AI try-on the mirror then shows on you) or turn on Live AI below.</p>
         <div class="mirror-actions">
           <button type="button" id="mirror-real" class="btn primary">Make it real</button>
           <button type="button" id="mirror-close" class="btn ghost">Close camera</button>
+        </div>
+        <div class="chips-row">
+          <label class="switch">
+            <input type="checkbox" id="live-toggle" role="switch">
+            <span class="track" aria-hidden="true"></span>
+            <span>Live AI (beta): keeps making the AI version of you as you move</span>
+          </label>
+          <p id="live-status" class="fine" hidden></p>
+          <p class="fine">While Live AI is on, a camera frame goes to the Try-On render server each time the previous one is done. Frames aren't stored: each is deleted once its picture is made.</p>
         </div>
       </section>
 

@@ -131,7 +131,10 @@ def make_handler(
             if not self._authorized():
                 self._error(401, "unauthorized", "Missing or wrong bearer token")
                 return
-            self._send(200, {"closed": live.close(m.group(1))})
+            closed = live.close(m.group(1))
+            if closed:
+                log.info("live session %s closed", m.group(1)[:8])
+            self._send(200, {"closed": closed})
 
         def _live_open(self) -> None:
             raw = self._read_body(MAX_BODY_BYTES)

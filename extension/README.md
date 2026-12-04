@@ -117,7 +117,8 @@ masks, then no take-off, then pose only) when tracking or drawing falls behind t
 and a number in `globalThis.__mirrorLevel` pins a step.
 
 Everything runs on the device; MediaPipe's WASM and models are bundled (about 37 MB), nothing is
-fetched at run time.
+fetched at run time. Live AI (opt-in, `lib/live.ts`) is the exception: while it is on, camera
+keyframes go to the render server's live sessions (`vton-server/live.py`), one at a time.
 
 ### Your photo
 

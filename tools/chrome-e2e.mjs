@@ -560,6 +560,34 @@ async function main() {
             const png = await inPanel("globalThis.__mirrorGarment || ''");
             if (png) writeFileSync(join(outDir, `${slug(store.name)}-cutout.png`), Buffer.from(png.split(",")[1], "base64"));
           }
+          if (flag("live")) {
+            // Live AI: switch it on, wait for renders to arrive, sample the rate, save a few frames.
+            await inPanel("(() => { const t = document.getElementById('live-toggle'); t.checked = true; t.dispatchEvent(new Event('change')); return true; })()");
+            const t1 = Date.now();
+            const first = await waitUntil(
+              async () => {
+                const text = await inPanel("document.getElementById('live-status')?.textContent || ''");
+                return /new picture every/.test(text) ? text : undefined;
+              },
+              Number(opt("live-ms", "240000")),
+              "the first Live AI picture",
+              1000,
+            ).catch(() => "");
+            r.liveFirstSeconds = Math.round((Date.now() - t1) / 1000);
+            r.liveStatus = first || (await inPanel("document.getElementById('live-status')?.textContent || ''"));
+            log(`${store.name}: Live AI ${first ? `first picture after ${r.liveFirstSeconds}s: ${first}` : `no picture: ${r.liveStatus}`}`);
+            for (let i = 1; i <= 4 && first; i++) {
+              await sleep(Number(opt("live-gap", "4000")));
+              const data = await inPanel("document.getElementById('mirror-canvas').toDataURL('image/jpeg', 0.85)");
+              writeFileSync(join(outDir, `${slug(store.name)}-live-${i}.jpg`), Buffer.from(data.split(",")[1], "base64"));
+            }
+            r.liveStatusEnd = await inPanel("document.getElementById('live-status')?.textContent || ''");
+            log(`${store.name}: ${r.liveStatusEnd}`);
+            await inPanel("(() => { const t = document.getElementById('live-toggle'); t.checked = false; t.dispatchEvent(new Event('change')); return true; })()");
+            r.status = first ? "live" : "error";
+            await inPanel("document.getElementById('mirror-close').click(); true");
+            continue;
+          }
           if (mirrorOnly) {
             r.status = "mirror";
             await inPanel("document.getElementById('mirror-close').click(); true");
@@ -667,8 +695,9 @@ async function main() {
     await cdp.send("Browser.close").catch(() => {});
     setTimeout(() => proc.kill(), 1500).unref();
   }
-  const ok = results.filter((r) => r.status === "rendered").length;
-  log(`done: ${ok} of ${results.length} stores rendered; results in ${outDir}`);
+  const want = flag("live") ? "live" : mirrorOnly ? "mirror" : "rendered";
+  const ok = results.filter((r) => r.status === want).length;
+  log(`done: ${ok} of ${results.length} stores ${want}; results in ${outDir}`);
 }
 
 function slug(s) {

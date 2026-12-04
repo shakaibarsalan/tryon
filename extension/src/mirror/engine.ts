@@ -12,6 +12,7 @@
 // sends a still frame to the render service for that. Built as its own bundle (mirror-engine.js).
 import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { LIMITS } from "@tryon/shared";
+import { dataUrlToBlob } from "../lib/dataurl";
 import { encodeJpeg } from "../lib/image";
 import { planPortraitCrop, type CropPlan } from "../lib/image-math";
 import {
@@ -58,6 +59,8 @@ const INFLATE = { "on-model": { x: 1.06, y: 1.03 }, "flat-lay": { x: 1.2, y: 1.0
 /** Camera frames go to the workers at most this size on the long side (the models work at 256). */
 const GRAB_SIDE = 640;
 /** A body mask older than this no longer matches a moving body, so the old clothes stay on. */
+/** How long a new Live AI keyframe takes to blend in over the previous one. */
+const FADE_MS = 250;
 const MASK_MAX_AGE_MS = 600;
 
 /** Models for garment photos: used once per garment, on this thread. */
@@ -624,6 +627,10 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   let wornSnap: MirrorSnap | null = null;
   // How well the body still matches the pose of the AI render being worn (1 = as it was, 0 = far off).
   let poseFit = 1;
+  // Live AI: the garment before the newest keyframe, fading out under it (FADE_MS from fadeStart).
+  let prevGarment: PreparedGarment | null = null;
+  let prevPositions: Float32Array<ArrayBuffer> | null = null;
+  let fadeStart = 0;
   let garmentToken = 0;
   let preparing = false;
   let stopped = false;
@@ -733,6 +740,13 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       fpsFrames++;
       const seen = now - lastSeen < 700;
       positions = garment && seen ? deformMesh(garment.mesh, garment.anchors, target, garment.category, positions ?? undefined) : null;
+      // The outgoing keyframe keeps following the body while it fades.
+      const fade = prevGarment ? Math.min(1, (now - fadeStart) / FADE_MS) : 1;
+      if (prevGarment && fade < 1 && seen) prevPositions = deformMesh(prevGarment.mesh, prevGarment.anchors, target, prevGarment.category, prevPositions ?? undefined);
+      if (fade >= 1) {
+        prevGarment = null;
+        prevPositions = null;
+      }
       const shapes = bodyShapes(target, garment?.category ?? null);
       if (profile) t = lap("mesh", t);
       renderer.render({
@@ -755,6 +769,8 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         grain,
         renderShift: wornSnap?.centre && centre ? { x: centre.x + crop.sx - wornSnap.centre.x, y: centre.y + crop.sy - wornSnap.centre.y } : null,
         garmentOpacity: poseFit,
+        fade,
+        prevPositions: fade < 1 ? prevPositions : null,
         mirrored,
         takeOff: level.takeOff && liveMask !== null,
         maskShift,
@@ -813,6 +829,29 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   };
   schedule();
 
+  // The camera frame for an AI photo now, if it is usable (lib/mirror/framing.ts), cropped around the
+  // shoulders, with where it came from in the frame; otherwise what to change.
+  const takeFrame = async (
+    wanted: MirrorCategory | undefined,
+    maxSide: number,
+    quality: number,
+  ): Promise<{ dataUrl: string; width: number; height: number; snap: MirrorSnap } | { problem: string }> => {
+    const category = wanted ?? garment?.category ?? waiting?.category ?? "tops";
+    const fresh = lanes && performance.now() - lanes.pose.at < 400 ? lanes.pose.latest : null;
+    const plan = planSnapshot(fresh, videoW, videoH, category, crop);
+    if (!("crop" in plan)) return plan;
+    // Torso centre and shoulders in video pixels when the photo was taken.
+    const c = torsoCentre(target);
+    const toVideo = (p: Pt) => ({ x: p.x + crop.sx, y: p.y + crop.sy });
+    const snap: MirrorSnap = {
+      crop: plan.crop,
+      centre: c ? toVideo(c) : null,
+      shoulders: target.ls && target.rs ? { l: toVideo(target.ls), r: toVideo(target.rs) } : undefined,
+    };
+    const enc = await encodeJpeg(video, maxSide, plan.crop, { quality });
+    return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height, snap };
+  };
+
   return {
     async setGarment(g) {
       const token = ++garmentToken;
@@ -834,9 +873,15 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         emit({ state: "loading", message: "Cutting the garment out of its photo…" });
         const prepared = await prepareGarment(g, models);
         if (token !== garmentToken) return prepared.info;
+        // A Live AI keyframe fades in over the one before it, which keeps its own mesh meanwhile.
+        const fadeIn = !!g.fadeIn && garment !== null;
+        prevGarment = fadeIn ? garment : null;
+        prevPositions = fadeIn ? positions : null;
+        fadeStart = performance.now();
         garment = prepared;
         positions = null;
-        renderer.setGarment(prepared.canvas, prepared.mesh, !!g.fitted);
+        poseFit = 1; // a fresh render matches the body as it is now
+        renderer.setGarment(prepared.canvas, prepared.mesh, !!g.fitted, fadeIn);
         // The render as a whole lines up with the frame it was made from (same shape): it fills in
         // where the old clothes stick out from under the new garment.
         // The snapshot this render was made from (not simply the latest one: renders are kept per
@@ -860,27 +905,19 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
     async snapshot(wanted) {
       // Waits up to 4 s for a frame the AI can dress (facing the camera, hands down, chest in view)
       // and sends the part of the camera frame around the shoulders, not the mirror's narrow crop.
-      const category = wanted ?? garment?.category ?? waiting?.category ?? "tops";
       let problem = "Face the camera, so it can see you.";
       for (const end = performance.now() + 4000; performance.now() < end; ) {
-        const fresh = lanes && performance.now() - lanes.pose.at < 400 ? lanes.pose.latest : null;
-        const plan = planSnapshot(fresh, videoW, videoH, category, crop);
-        if ("crop" in plan) {
-          // Torso centre in video pixels when the photo was taken.
-          const c = torsoCentre(target);
-          const toVideo = (p: Pt) => ({ x: p.x + crop.sx, y: p.y + crop.sy });
-          const snap = {
-            crop: plan.crop,
-            centre: c ? toVideo(c) : null,
-            shoulders: target.ls && target.rs ? { l: toVideo(target.ls), r: toVideo(target.rs) } : undefined,
-          };
-          const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
-          return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height, snap };
-        }
-        problem = plan.problem;
+        const take = await takeFrame(wanted, LIMITS.personMaxSide, 0.9);
+        if ("dataUrl" in take) return take;
+        problem = take.problem;
         await new Promise((r) => setTimeout(r, 100));
       }
       throw new Error(problem);
+    },
+    async keyframe(wanted) {
+      // Live AI: this frame or none. The renderer works at 576x768, so a smaller JPEG uploads faster.
+      const take = await takeFrame(wanted, 864, 0.85);
+      return "dataUrl" in take ? { blob: dataUrlToBlob(take.dataUrl), snap: take.snap } : null;
     },
     onStatus(cb) {
       listeners.add(cb);

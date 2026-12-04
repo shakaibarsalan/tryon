@@ -23,6 +23,8 @@ export interface MirrorGarment {
   waitHint?: string;
   /** With `fitted`: the snapshot the render was made from, which it lines up with. */
   snap?: MirrorSnap;
+  /** Live AI: blend in over the garment on now instead of replacing it at once. */
+  fadeIn?: boolean;
 }
 
 /** Where a snapshot's photo came from in the camera frame (video px), and the torso's centre then. */
@@ -61,6 +63,8 @@ export interface MirrorSession {
    * lib/mirror/framing.ts) and crops it around the shoulders. Rejects with what to change otherwise.
    */
   snapshot(category?: MirrorCategory): Promise<{ dataUrl: string; width: number; height: number; snap: MirrorSnap }>;
+  /** Live AI: a usable camera frame right now (same checks and crop as snapshot), or null. */
+  keyframe(category?: MirrorCategory): Promise<{ blob: Blob; snap: MirrorSnap } | null>;
   onStatus(cb: (s: MirrorStatus) => void): void;
   /** While an AI render runs on this computer: body tracking only, so the GPU is free for the render. */
   setLight(on: boolean): void;

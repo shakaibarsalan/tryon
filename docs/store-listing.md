@@ -17,7 +17,7 @@ Try clothes from any online store on yourself: a live mirror on your camera, or 
 
 Like something on a store page? Open Try-On from the toolbar and see it on you.
 
-Live mirror: turn on your camera and the garment appears on you, following your shoulders and arms as you move. It runs on your computer, and nothing from the camera is sent anywhere.
+Live mirror: turn on your camera and the garment appears on you, following your shoulders and arms as you move. It runs on your computer, and nothing from the camera is sent anywhere unless you press "Make it real" or turn on Live AI.
 
 AI photo: press "Make it real" for a realistic picture of you wearing it. Your photo goes to the render service for that one picture and is deleted there within an hour.
 

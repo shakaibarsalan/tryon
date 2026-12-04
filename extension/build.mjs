@@ -23,6 +23,8 @@ const watch = args.has("--watch");
 const apiUrl = (process.env.TRYON_API || "http://localhost:8787").replace(/\/+$/, "");
 // The Try-On web site: the extension opens its sign-in page and accepts the account token from it.
 const webUrl = (process.env.TRYON_WEB || "http://localhost:5178").replace(/\/+$/, "");
+// The render server for Live AI (vton-server). For a GPU elsewhere, an SSH tunnel keeps it on localhost.
+const liveUrl = (process.env.TRYON_LIVE || "http://localhost:7861").replace(/\/+$/, "");
 
 const brand = JSON.parse(readFileSync(join(root, "src", "brand.json"), "utf8"));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -38,6 +40,7 @@ const common = {
   define: {
     __TRYON_API__: JSON.stringify(apiUrl),
     __TRYON_WEB__: JSON.stringify(webUrl),
+    __TRYON_LIVE__: JSON.stringify(liveUrl),
     __TRYON_DEV__: JSON.stringify(!release),
   },
 };

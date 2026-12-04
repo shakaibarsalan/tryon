@@ -1,12 +1,12 @@
 # Try-On privacy notice
 
-Last updated: 25 November 2026
+Last updated: 4 December 2026
 
 Try-On is a personal project by Shakaib Arsalan, a software engineer in Lahore, Pakistan. It has a Chrome extension, a web try-on page and a small script stores can add to their product pages. All three use the same Try-On API. This notice covers all of them. If something here is unclear, ask on [GitHub](https://github.com/shakaibarsalan/tryon/issues).
 
 ## The short version
 
-Your photo and your try-on results are saved in your browser, not on our server. Your photo leaves your device only when you press "Try it on", and then only to make that one picture. You don't need an account. We don't use analytics, ads or cookies, and we don't sell or share data.
+Your photo and your try-on results are saved in your browser, not on our server. Your photo leaves your device only when you press "Try it on", and then only to make that one picture. Camera frames leave it only while you have Live AI turned on (see below). You don't need an account. We don't use analytics, ads or cookies, and we don't sell or share data.
 
 ## What stays in your browser
 
@@ -19,7 +19,9 @@ The extension keeps these in Chrome's extension storage. The web page and the st
 
 ## The live mirror
 
-The live mirror shows your camera with the garment drawn on you. It runs entirely on your computer: the body tracking and the drawing happen in your browser, and camera frames aren't recorded, saved or sent anywhere. "Make it real" saves the frame on screen as your photo, and from then on it's treated like any photo you take or upload. The AI result is kept in your browser like any other result, and the live mirror then draws it on you there; it isn't sent anywhere again.
+The live mirror shows your camera with the garment drawn on you. The body tracking and the drawing happen in your browser, and camera frames aren't recorded or saved. "Make it real" saves the frame on screen as your photo, and from then on it's treated like any photo you take or upload. The AI result is kept in your browser like any other result, and the live mirror then draws it on you there; it isn't sent anywhere again.
+
+**Live AI** is off until you turn it on, and stays on only while the camera is open. While it's on, the mirror sends one camera frame at a time to the Try-On render server, cropped around your shoulders, each time the previous picture is done, and wears each AI picture that comes back. The server keeps the garment you picked for 5 minutes after the last frame, and each frame and its picture only while that one picture is made; nothing is written to disk or kept afterwards. Turn Live AI off, or close the camera, and nothing more is sent.
 
 ## What we send, and when
 
