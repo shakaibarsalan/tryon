@@ -10,3 +10,7 @@ eval/manifest.json
 extension/release/
 extension/vendor/
 __pycache__/
+data/
+runs/
+distill/data/
+distill/runs/

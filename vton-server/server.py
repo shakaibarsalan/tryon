@@ -323,6 +323,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--guidance", type=float, default=float(os.environ.get("VTON_GUIDANCE", "1.5")), help="1.0 skips the unconditional pass (about 2x faster)")
     p.add_argument("--cfg-steps", type=int, default=int(os.environ.get("VTON_CFG_STEPS", "0")), help="guide only the first N steps (0 = all), the rest at half cost")
     p.add_argument("--live-steps", type=int, default=int(os.environ.get("VTON_LIVE_STEPS", "4")), help="default diffusion steps for live keyframes (1-50)")
+    p.add_argument("--student", default=os.environ.get("VTON_STUDENT"), help="a distilled student (distill/train.py) for live keyframes, 1-2 steps")
     p.add_argument("--fake", action="store_true", help="no model: return the person photo after a short wait (UI work)")
     args = p.parse_args(argv)
 
@@ -339,7 +340,7 @@ def main(argv: Optional[list] = None) -> int:
     else:
         from runner import FashnRunner
 
-        runner_obj = FashnRunner(args.weights_dir, device=args.device, dtype=args.dtype, guidance=args.guidance, cfg_steps=max(0, args.cfg_steps))
+        runner_obj = FashnRunner(args.weights_dir, device=args.device, dtype=args.dtype, guidance=args.guidance, cfg_steps=max(0, args.cfg_steps), student=args.student)
 
     store = JobStore()
     live = LiveService(runner_obj.prepare_live, runner_obj.render_live)

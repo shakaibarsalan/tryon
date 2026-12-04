@@ -93,7 +93,7 @@ class FakeRunner:
 
 
 class FashnRunner:
-    def __init__(self, weights_dir: str, device: str = "auto", dtype: str = "auto", guidance: float = 1.5, cfg_steps: int = 0):
+    def __init__(self, weights_dir: str, device: str = "auto", dtype: str = "auto", guidance: float = 1.5, cfg_steps: int = 0, student: Optional[str] = None):
         import torch
 
         if device == "auto":
@@ -119,6 +119,14 @@ class FashnRunner:
             self._skip_unconditional_pass()
         elif cfg_steps > 0:
             self._guide_first_steps_only()
+        # A distilled student for live keyframes (student.py), off for everything else.
+        self.student: Optional[str] = None
+        if student:
+            from student import load_student
+
+            info = load_student(self.pipe.tryon_model, student)
+            self.student = os.path.basename(student)
+            log.info("student %s loaded (%s)", self.student, {k: info[k] for k in ("rank", "steps") if k in info})
         self.load_s = time.time() - t0
         log.info("FASHN VTON 1.5 loaded on %s (%s) in %.1f s", self.device, self.dtype, self.load_s)
 
@@ -208,7 +216,10 @@ class FashnRunner:
         model.forward_for_cfg = forward_for_cfg
 
     def info(self) -> dict:
-        return {"ready": True, "device": self.device, "dtype": self.dtype, "guidance": self.guidance, "cfg_steps": self.cfg_steps, "model": "fashn-vton-1.5"}
+        info = {"ready": True, "device": self.device, "dtype": self.dtype, "guidance": self.guidance, "cfg_steps": self.cfg_steps, "model": "fashn-vton-1.5"}
+        if self.student:
+            info["student"] = self.student
+        return info
 
     def _people(self, rgb) -> List[Dict]:
         """Every person the detector finds: box area and the 17 COCO body keypoint scores."""
@@ -328,6 +339,44 @@ class FashnRunner:
         finally:
             self._lock.release()
 
+    def prepare_person(self, person_bytes: bytes) -> Dict[str, object]:
+        """The person half of the pipeline's inputs: the image as it is (segmentation-free) and its pose."""
+        import numpy as np
+        from fashn_vton import pipeline as P
+        from PIL import Image
+
+        try:
+            person = Image.open(io.BytesIO(person_bytes)).convert("RGB")
+        except Exception:
+            raise RenderError("image_invalid", "The keyframe could not be decoded")
+        p = np.array(self.pipe.pre_resize(person, allow_upsampling=False))
+        pose_img = P.draw_pose(self.pipe.pose_model(p[..., ::-1]), p.shape[0], p.shape[1], grayscale=True)
+        return {
+            "ca": self._tensor(self.pipe.resize_pad_fn(p, mem_padding=True)),
+            "pose": self._tensor(self.pipe.resize_pad_fn(pose_img, interpolation=P.cv2.INTER_NEAREST_EXACT)),
+        }
+
+    def student_image(self, prepared: Dict[str, object], person: Dict[str, object], steps: int, seed: int):
+        """A distilled student (distill/): conditional passes only, 1-2 steps, guidance baked in."""
+        import torch
+        from fashn_vton.utils.tensor import tensor_to_pil
+
+        from student import student_sample
+
+        model = self.pipe.tryon_model
+        gen = torch.Generator().manual_seed(seed)  # on the CPU, so a seed gives the same noise anywhere
+        c, h, w = model.channels_in, *model.input_shape
+        noise = torch.randn((1, c, h, w), generator=gen).to(self.pipe.device, dtype=self.pipe.inference_dtype)
+        cond = {
+            "ca_images": person["ca"],
+            "person_poses": person["pose"],
+            "garment_images": prepared["garment"],
+            "garment_poses": prepared["garment_pose"],
+            "garment_categories": prepared["label"],
+        }
+        x = student_sample(model, noise, cond, steps=max(1, min(steps, 4)))
+        return tensor_to_pil(x[0].float().clamp(-1, 1), unnormalize=True)
+
     def render_live(self, prepared: object, person_bytes: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:
         """The person half for one keyframe. Segmentation-free, as the jobs run: the person's human
         parsing would be thrown away (create_clothing_agnostic_image returns the image unchanged),
@@ -337,36 +386,32 @@ class FashnRunner:
         from fashn_vton import pipeline as P
         from PIL import Image
 
-        try:
-            person = Image.open(io.BytesIO(person_bytes)).convert("RGB")
-        except Exception:
-            raise RenderError("image_invalid", "The keyframe could not be decoded")
         if not self._lock.acquire(timeout=0.05):
             raise Busy()
         try:
             with torch.inference_mode():
                 t0 = time.time()
-                p = np.array(self.pipe.pre_resize(person, allow_upsampling=False))
-                pose_img = P.draw_pose(self.pipe.pose_model(p[..., ::-1]), p.shape[0], p.shape[1], grayscale=True)
-                ca = self._tensor(self.pipe.resize_pad_fn(p, mem_padding=True))
-                person_pose = self._tensor(self.pipe.resize_pad_fn(pose_img, interpolation=P.cv2.INTER_NEAREST_EXACT))
+                person = self.prepare_person(person_bytes)
                 t1 = time.time()
-                # One seed for the whole session: consecutive keyframes of the same garment then
-                # look alike, which keeps the switch between them small.
-                torch.manual_seed(seed)
-                self._model_calls = 0
-                images = self.pipe._sample(
-                    ca_images=ca,
-                    garment_images=prepared["garment"],
-                    person_poses=person_pose,
-                    garment_poses=prepared["garment_pose"],
-                    garment_categories=prepared["label"],
-                    num_timesteps=steps,
-                    guidance_scale=max(1.0, self.guidance),
-                    skip_cfg_last_n_steps=1,
-                    use_tqdm=False,
-                )
-                out = self.pipe.resize_pad_fn.unpad(images[0])
+                if self.student is not None:
+                    image = self.student_image(prepared, person, steps, seed)
+                else:
+                    # One seed for the whole session: consecutive keyframes of the same garment then
+                    # look alike, which keeps the switch between them small.
+                    torch.manual_seed(seed)
+                    self._model_calls = 0
+                    image = self.pipe._sample(
+                        ca_images=person["ca"],
+                        garment_images=prepared["garment"],
+                        person_poses=person["pose"],
+                        garment_poses=prepared["garment_pose"],
+                        garment_categories=prepared["label"],
+                        num_timesteps=steps,
+                        guidance_scale=max(1.0, self.guidance),
+                        skip_cfg_last_n_steps=1,
+                        use_tqdm=False,
+                    )[0]
+                out = self.pipe.resize_pad_fn.unpad(image)
                 t2 = time.time()
         finally:
             self._lock.release()
