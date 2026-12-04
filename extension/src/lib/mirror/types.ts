@@ -29,6 +29,8 @@ export interface MirrorGarment {
 export interface MirrorSnap {
   crop: { sx: number; sy: number; sw: number; sh: number };
   centre: { x: number; y: number } | null;
+  /** The shoulders then (video px), to tell how far the body has moved from that pose. */
+  shoulders?: { l: { x: number; y: number }; r: { x: number; y: number } };
 }
 
 export interface PreparedGarmentInfo {

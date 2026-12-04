@@ -72,6 +72,7 @@ uniform vec4 uCrop;
 uniform bool uHasRender;
 uniform vec4 uRenderCrop; // where the AI render's photo was taken from (video uv: x, y, w, h)
 uniform vec2 uRenderShift; // how far the body has moved since (video uv)
+uniform float uGarmentOpacity; // an AI render fades out when the body is far from its pose
 uniform vec2 uSize;
 uniform bool uMirror, uTakeOff, uGarmentOn, uHasMask, uHasTorso;
 uniform vec2 uMaskShift;
@@ -263,6 +264,8 @@ void main() {
       }
     }
   }
+  take *= uGarmentOpacity;
+  behind *= uGarmentOpacity;
   if (uHasRender && take + behind > 0.0) {
     // With an AI render of this person, what belongs where old clothes stick out from under the new
     // garment is in the render, at the same place in the camera frame: their arm where a long sleeve
@@ -298,6 +301,7 @@ void main() {
     // A hand or forearm in front of the body stays in front of the garment's body (not its sleeves).
     if (uHasMask) a *= 1.0 - handInFront(vuv, p) * smoothstep(0.2, 0.4, torsoW / max(g.a, 1e-3));
     a *= 1.0 - faceIn(vuv, p);
+    a *= uGarmentOpacity;
     color = mix(color, gc, a);
   }
   if (uDebug) {
@@ -371,6 +375,8 @@ export interface FrameInput {
   grain?: number;
   /** How far the body has moved (video px) since the photo of the AI render being worn. */
   renderShift?: { x: number; y: number } | null;
+  /** 0..1: how much of the garment (and the take-off under it) to draw. */
+  garmentOpacity?: number;
   mirrored: boolean;
   takeOff: boolean;
   /** Show the body mask instead of the picture (developer view). */
@@ -625,6 +631,7 @@ export class MirrorRenderer {
     gl.uniform1i(u("uHasRender"), rc && this.fold === 0 ? 1 : 0);
     gl.uniform4f(u("uRenderCrop"), ...(rc ? ([rc.sx / vw, rc.sy / vh, rc.sw / vw, rc.sh / vh] as const) : ([0, 0, 1, 1] as const)));
     gl.uniform2f(u("uRenderShift"), (f.renderShift?.x ?? 0) / vw, (f.renderShift?.y ?? 0) / vh);
+    gl.uniform1f(u("uGarmentOpacity"), Math.max(0, Math.min(1, f.garmentOpacity ?? 1)));
     gl.uniform4f(u("uCrop"), ...crop);
     gl.uniform2f(u("uSize"), this.width, this.height);
     gl.uniform1i(u("uMirror"), f.mirrored ? 1 : 0);

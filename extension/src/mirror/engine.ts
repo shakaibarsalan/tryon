@@ -38,7 +38,7 @@ import { QUALITY_LEVELS, QualityGovernor } from "../lib/mirror/quality";
 import { AnchorTracker } from "../lib/mirror/track";
 import { MIN_CHEST, faceOval, planSnapshot } from "../lib/mirror/framing";
 import { buildMesh, deformMesh, segmentDistance, type GarmentMesh } from "../lib/mirror/skin";
-import { ENGINE_GLOBAL, type MirrorEngine, type MirrorGarment, type MirrorSession, type MirrorStatus, type PreparedGarmentInfo } from "../lib/mirror/types";
+import { ENGINE_GLOBAL, type MirrorEngine, type MirrorGarment, type MirrorSession, type MirrorSnap, type MirrorStatus, type PreparedGarmentInfo } from "../lib/mirror/types";
 import { MirrorRenderer, type Capsule } from "./gl";
 
 /** Landmarks below this visibility are treated as not seen. */
@@ -277,10 +277,14 @@ async function prepareGarment(g: MirrorGarment, m: PhotoModels): Promise<Prepare
         const dir = elbow && d > 1 ? { x: (wrist.x - elbow.x) / d, y: (wrist.y - elbow.y) / d } : { x: 0, y: 1 };
         hands.push([wrist, { x: wrist.x + dir.x * 0.5 * sw, y: wrist.y + dir.y * 0.5 * sw }]);
       }
+      // The neck stays the camera's: it turns with the head, and the render's neck drawn on a turned
+      // or leaning body showed as a second chin beside the real one.
+      const neck = seen.ls && seen.rs ? { x: (seen.ls.x + seen.rs.x) / 2, y: (seen.ls.y + seen.rs.y) / 2 } : null;
       for (let i = 0; i < skinMask.length; i++) {
         let v = ramp(skinMask[i]!);
         if (v <= wear[i]!) continue;
         const x = i % w, y = (i - x) / w;
+        if (neck && Math.abs(x - neck.x) < 0.4 * sw && y < neck.y + 0.3 * sw) continue;
         // Fading out over the hand, so the live hand takes over without a seam.
         for (const [a, b] of hands) v *= Math.min(1, Math.max(0, (segmentDistance({ x, y }, a, b) / sw - 0.15) / 0.15));
         arms[i] = v;
@@ -617,7 +621,9 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
   const previewAll = /mirror-preview/.test(location.hash);
   // The part of the camera frame the last snapshot sent to the AI: its render lines up with it.
   // The snapshot of the AI render being worn: its fill follows the body from where it was then.
-  let wornSnap: { crop: CropPlan; centre: Pt | null } | null = null;
+  let wornSnap: MirrorSnap | null = null;
+  // How well the body still matches the pose of the AI render being worn (1 = as it was, 0 = far off).
+  let poseFit = 1;
   let garmentToken = 0;
   let preparing = false;
   let stopped = false;
@@ -696,6 +702,20 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
       target = tracker.at(now);
       if (garment?.category !== "bottoms") target = withHips(target);
       const centre = torsoCentre(target);
+      // An AI render fits the pose it was made from. Far from it (much nearer or further, tilted,
+      // moved aside) it would be drawn in the wrong place, so it fades out until the person is back.
+      const snapSh = wornSnap?.shoulders;
+      if (snapSh && target.ls && target.rs) {
+        const swNow = Math.hypot(target.ls.x - target.rs.x, target.ls.y - target.rs.y);
+        const swThen = Math.max(1, Math.hypot(snapSh.l.x - snapSh.r.x, snapSh.l.y - snapSh.r.y));
+        const tilt = (a: Pt, b: Pt) => Math.atan2(a.y - b.y, a.x - b.x);
+        const dTilt = Math.abs(((tilt(target.ls, target.rs) - tilt(snapSh.l, snapSh.r) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+        const midNow = { x: (target.ls.x + target.rs.x) / 2 + crop.sx, y: (target.ls.y + target.rs.y) / 2 + crop.sy };
+        const midThen = { x: (snapSh.l.x + snapSh.r.x) / 2, y: (snapSh.l.y + snapSh.r.y) / 2 };
+        const off = Math.max(Math.abs(Math.log(Math.max(1, swNow) / swThen)) / 0.3, dTilt / 0.3, Math.hypot(midNow.x - midThen.x, midNow.y - midThen.y) / (0.9 * swThen));
+        const fit = 1 - Math.min(1, Math.max(0, (off - 0.75) / 0.25));
+        poseFit = poseFit * 0.8 + fit * 0.2;
+      } else poseFit = 1;
       if (centre) drawn.push({ t: now, ...centre });
       while (drawn.length && drawn[0]!.t < now - 1000) drawn.shift();
       const then = centre ? drawn.find((d) => d.t === maskAt) : undefined;
@@ -734,6 +754,7 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         fill,
         grain,
         renderShift: wornSnap?.centre && centre ? { x: centre.x + crop.sx - wornSnap.centre.x, y: centre.y + crop.sy - wornSnap.centre.y } : null,
+        garmentOpacity: poseFit,
         mirrored,
         takeOff: level.takeOff && liveMask !== null,
         maskShift,
@@ -753,7 +774,10 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         const close = category !== "bottoms" && target.ls && target.rs && crop.sh - (target.ls.y + target.rs.y) / 2 < MIN_CHEST * Math.hypot(target.ls.x - target.rs.x, target.ls.y - target.rs.y);
         const lost = category === "bottoms" ? "Step back until your hips and knees are in view." : "Face the camera, with your shoulders in view.";
         if (garment) {
-          if (seen && positions) emit({ state: "tracking", message: close ? "Sit back a little, so your chest shows." : "Move around: the garment follows you." });
+          if (seen && positions) {
+            const far = wornSnap && poseFit < 0.5;
+            emit({ state: "tracking", message: far ? "Sit the way you did for the photo: the AI version fits that pose." : close ? "Sit back a little, so your chest shows." : "Move around: the garment follows you." });
+          }
           else emit({ state: "looking", message: lost });
         } else if (waiting && !preparing) {
           if (seen && (target.ls || target.lh)) emit({ state: "tracking", message: close ? "Sit back a little, so your chest shows." : waiting.hint });
@@ -844,7 +868,12 @@ async function start(o: { canvas: HTMLCanvasElement; stream: MediaStream; assetB
         if ("crop" in plan) {
           // Torso centre in video pixels when the photo was taken.
           const c = torsoCentre(target);
-          const snap = { crop: plan.crop, centre: c ? { x: c.x + crop.sx, y: c.y + crop.sy } : null };
+          const toVideo = (p: Pt) => ({ x: p.x + crop.sx, y: p.y + crop.sy });
+          const snap = {
+            crop: plan.crop,
+            centre: c ? toVideo(c) : null,
+            shoulders: target.ls && target.rs ? { l: toVideo(target.ls), r: toVideo(target.rs) } : undefined,
+          };
           const enc = await encodeJpeg(video, LIMITS.personMaxSide, plan.crop, { quality: 0.9 });
           return { dataUrl: enc.dataUrl, width: enc.width, height: enc.height, snap };
         }
