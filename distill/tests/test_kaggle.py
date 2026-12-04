@@ -21,8 +21,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "kaggle"))
 from framing import MIN_CHEST, webcam_box  # noqa: E402
 
 
-def body(nose=(500, 200), shoulders=((420, 300), (580, 300)), score=0.9):
-    """17 COCO points: the nose, both shoulders, everything else unseen."""
+def body(nose=(500, 200), shoulders=((580, 300), (420, 300)), score=0.9):
+    """17 COCO points: the nose, both shoulders (left, right: facing the camera, their left shoulder
+    is on the picture's right), everything else unseen."""
     pts = [(0.0, 0.0, 0.0)] * 17
     pts[0] = (*nose, score)
     pts[5] = (*shoulders[0], score)
@@ -46,7 +47,7 @@ class WebcamBoxTests(unittest.TestCase):
             self.assertAlmostEqual((left + right) / 2, 500, delta=1)  # centred on the shoulders
 
     def test_stays_inside_the_photo(self):
-        box = webcam_box(body(nose=(90, 120), shoulders=((20, 220), (180, 220))), 600, 380, random.Random(1))
+        box = webcam_box(body(nose=(90, 120), shoulders=((180, 220), (20, 220))), 600, 380, random.Random(1))
         left, top, right, bottom = box
         self.assertGreaterEqual(left, 0)
         self.assertGreaterEqual(top, 0)
@@ -56,10 +57,28 @@ class WebcamBoxTests(unittest.TestCase):
     def test_unusable_people(self):
         rng = random.Random(0)
         self.assertIsNone(webcam_box(body(score=0.1), 1000, 1400, rng))  # not seen
-        self.assertIsNone(webcam_box(body(shoulders=((495, 300), (505, 300))), 1000, 1400, rng))  # too small
+        self.assertIsNone(webcam_box(body(shoulders=((505, 300), (495, 300))), 1000, 1400, rng))  # too small
         self.assertIsNone(webcam_box(body(nose=(500, 350)), 1000, 1400, rng))  # upside down
         self.assertIsNone(webcam_box(body(), 1000, 360, rng))  # no chest below the shoulders
         self.assertIsNone(webcam_box([], 1000, 1400, rng))
+
+
+class FacingAndPaddingTests(unittest.TestCase):
+    def test_facing_camera(self):
+        from framing import facing_camera
+
+        self.assertTrue(facing_camera(body()))  # their left shoulder on the picture's right
+        self.assertFalse(facing_camera(body(shoulders=((420, 300), (580, 300)))))  # seen from behind
+        self.assertFalse(facing_camera(body(score=0.1)))
+        self.assertFalse(facing_camera([]))
+
+    def test_content_box_inside_black_bars(self):
+        from framing import content_box
+
+        rows = [0] * 100 + [200] * 600 + [0] * 164  # bars above and below a 600-row picture
+        cols = [180] * 576
+        self.assertEqual(content_box(rows, cols), (100, 700, 0, 576))
+        self.assertEqual(content_box([0, 2, 0], [0, 1]), (0, 3, 0, 2))  # all black: keep everything
 
 
 class NotebookTests(unittest.TestCase):

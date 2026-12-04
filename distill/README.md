@@ -60,9 +60,14 @@ tops pairs crop the person the way a laptop camera frames someone at a desk (`fr
 ## Known gap
 
 ViViD's people are full-body studio and catwalk shots, while Live AI sees upper-body webcam frames
-(often seated, face close). `make_pairs.py --webcam` crops ViViD people to webcam framing, which fixes
+(often seated, face close). `make_pairs.py --webcam` crops ViViD people to webcam framing (and every pair skips people seen from behind), which fixes
 the framing but not the setting: studio light and standing poses, never a room, a chair or a laptop's
-camera noise. AI-generated people in such settings (FLUX.1-schnell) would close the rest of the gap.
+camera noise. Worse, ViViD's videos cut most people off at the mouth or eyes, so its pairs teach almost
+nothing about faces, which Live AI must keep. People generated in webcam settings, with faces, are the
+next data source to add (FLUX.1-schnell is Apache-2.0 but slow on a T4).
+
+Training ignores FASHN's black padding (`framing.content_box`): a webcam crop is wider than FASHN's 2:3
+frame, the teacher paints clothes into the bars, and the server crops them off anyway.
 
 ## Gate
 

@@ -28,6 +28,13 @@ import types
 import numpy as np
 
 from common import cond_from_sample, default_device, from_uint8, load_sample, noise_for
+from framing import content_box
+
+
+def box_of(sample):
+    """Where the person picture sits inside FASHN's padding (framing.content_box)."""
+    ca = sample["ca"]
+    return content_box(ca.max(axis=(1, 2)).tolist(), ca.max(axis=(0, 2)).tolist())
 
 
 def load_model(weights_dir: str, device: str, dtype):
@@ -81,10 +88,14 @@ def make_lpips(device):
     return net
 
 
-def losses(x, target, lp, lpips_weight: float):
+def losses(x, target, lp, lpips_weight: float, box=None):
+    """L2 (+ LPIPS) over the picture itself: the padding around it is cropped off when served."""
     import torch.nn.functional as F
 
     x = x.float()
+    if box is not None:
+        top, bottom, left, right = box
+        x, target = x[..., top:bottom, left:right], target[..., top:bottom, left:right]
     l2 = F.mse_loss(x, target)
     out = {"l2": l2}
     total = l2
@@ -117,7 +128,7 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
             row = [s["ca"], s["garment"], s["target"]]
             for n in steps_list:
                 x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n)
-                m = losses(x, target, lp, 1.0)
+                m = losses(x, target, lp, 1.0, box_of(s))
                 sums[n]["l2"] += float(m["l2"])
                 sums[n]["lpips"] += float(m.get("lpips", 0.0))
                 row.append(to_uint8(x.clamp(-1, 1)))
@@ -265,7 +276,7 @@ def main() -> int:
             target = from_uint8(s["target"], device, torch.float32)
             n = next(step_cycle)
             x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n)
-            m = losses(x, target, lp, args.lpips)
+            m = losses(x, target, lp, args.lpips, box_of(s))
             loss = m["total"] / args.grad_accum
             (scaler.scale(loss) if scaler else loss).backward()
             for k, v in m.items():

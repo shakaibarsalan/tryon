@@ -7,7 +7,8 @@ read with HTTP range requests.
 
 Writes person frames (from the clips' videos) to <out>/persons/ and the garment photos to
 <out>/garments/<tops|bottoms|one-pieces>/. Only these are used: as inputs for the teacher
-(make_pairs.py), never as targets.
+(make_pairs.py), never as targets. Clips are read by several workers at once (--workers): one
+clip takes about 15 s from a Kaggle notebook, mostly waiting on the CDN.
 """
 
 from __future__ import annotations
@@ -19,9 +20,11 @@ import random
 import socket
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 
 URL = "https://huggingface.co/datasets/alibaba-yuanjing-aigclab/ViViD/resolve/main/ViViD.zip"
@@ -141,6 +144,7 @@ def main() -> int:
     p.add_argument("--frames", type=int, default=3, help="person frames per clip")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--split", default="train", help="train or test (ViViD's own split)")
+    p.add_argument("--workers", type=int, default=8, help="clips read at once")
     args = p.parse_args()
 
     remote = HttpRangeFile(args.url)
@@ -171,20 +175,36 @@ def main() -> int:
         return 1
 
     os.makedirs(os.path.join(args.out, "persons"), exist_ok=True)
-    for i, (cat, video, cloth) in enumerate(chosen):
-        gdir = os.path.join(args.out, "garments", CATEGORY[cat])
-        os.makedirs(gdir, exist_ok=True)
-        gpath = os.path.join(gdir, f"{cat}-{cloth}")
+    for cat in CATEGORY.values():
+        os.makedirs(os.path.join(args.out, "garments", cat), exist_ok=True)
+    local = threading.local()
+
+    def archive() -> zipfile.ZipFile:  # one reader per worker: the range reader isn't thread-safe
+        if not hasattr(local, "z"):
+            local.z = z if threading.current_thread() is threading.main_thread() else zipfile.ZipFile(io.BufferedReader(HttpRangeFile(args.url), buffer_size=BLOCK))
+        return local.z
+
+    def fetch_one(item) -> None:
+        i, (cat, video, cloth) = item
+        clip_rng = random.Random(args.seed * 1_000_003 + i)  # the same frames whatever the order
+        gpath = os.path.join(args.out, "garments", CATEGORY[cat], f"{cat}-{cloth}")
         if not os.path.exists(gpath):
-            with open(gpath, "wb") as f:
-                f.write(z.read(f"ViViD/{cat}/images/{cloth}"))
+            data = archive().read(f"ViViD/{cat}/images/{cloth}")
+            with open(gpath + ".part", "wb") as f:
+                f.write(data)
+            os.replace(gpath + ".part", gpath)
         stem = os.path.join(args.out, "persons", f"{cat}-{os.path.splitext(video)[0]}")
         if not os.path.exists(f"{stem}-0.jpg"):
-            frames = frames_from_video(z.read(f"ViViD/{cat}/videos/{video}"), args.frames, rng)
+            frames = frames_from_video(archive().read(f"ViViD/{cat}/videos/{video}"), args.frames, clip_rng)
             for j, (_, frame) in enumerate(frames):
                 cv2.imwrite(f"{stem}-{j}.jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
-        if (i + 1) % 20 == 0:
-            print(f"{i + 1}/{len(chosen)}", flush=True)
+
+    done = 0
+    with ThreadPoolExecutor(max(1, args.workers)) as pool:
+        for _ in pool.map(fetch_one, enumerate(chosen)):
+            done += 1
+            if done % 20 == 0:
+                print(f"{done}/{len(chosen)}", flush=True)
     print(f"done: {args.out}")
     return 0
 

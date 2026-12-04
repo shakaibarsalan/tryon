@@ -28,7 +28,7 @@ import time
 import numpy as np
 
 from common import CATEGORIES, default_device, list_images, noise_for, save_sample, to_uint8
-from framing import webcam_box, webcam_quality
+from framing import facing_camera, webcam_box, webcam_quality
 
 
 def garment_list(root: str):
@@ -120,10 +120,12 @@ def main() -> int:
         for _ in range(8):
             ppath = rng.choice(persons)
             img = Image.open(ppath).convert("RGB")
+            full = np.array(img)
+            points = main_keypoints(runner, full)
+            if not points or not facing_camera(points):  # catwalk videos turn round
+                continue
             if webcam:
-                full = np.array(img)
-                points = main_keypoints(runner, full)
-                box = webcam_box(points, full.shape[1], full.shape[0], rng) if points else None
+                box = webcam_box(points, full.shape[1], full.shape[0], rng)
                 if box is None:
                     continue
                 buf = io.BytesIO()

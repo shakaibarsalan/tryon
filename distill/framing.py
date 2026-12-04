@@ -44,6 +44,27 @@ def webcam_box(points: Sequence[Sequence[float]], width: int, height: int, rng: 
     return int(round(left)), int(round(top)), int(round(left + w)), int(round(bottom))
 
 
+def facing_camera(points: Sequence[Sequence[float]]) -> bool:
+    """True when both shoulders are seen and the person faces the camera: their left shoulder is on
+    the picture's right. The extension sends only such frames ("Face the camera straight on"), and
+    catwalk videos turn round."""
+    if len(points) <= R_SHOULDER:
+        return False
+    ls, rs = points[L_SHOULDER], points[R_SHOULDER]
+    return min(ls[2], rs[2]) >= SEEN and ls[0] > rs[0]
+
+
+def content_box(row_max: Sequence[int], col_max: Sequence[int], floor: int = 3) -> Tuple[int, int, int, int]:
+    """(top, bottom, left, right) of a picture inside FASHN's black padding, from the brightest value
+    of each row and column. A webcam crop is wider than FASHN's 2:3 frame, so it gets bars above and
+    below; the server crops them off, so training shouldn't care what the model paints there."""
+    rows = [i for i, v in enumerate(row_max) if v > floor]
+    cols = [i for i, v in enumerate(col_max) if v > floor]
+    if not rows or not cols:
+        return 0, len(row_max), 0, len(col_max)
+    return rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+
+
 def webcam_quality(rng: random.Random) -> int:
     """JPEG quality for the crop: browsers encode camera snapshots at 0.8-0.92."""
     return rng.randint(72, 92)
