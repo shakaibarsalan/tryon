@@ -156,19 +156,32 @@ float faceIn(vec2 vuv, vec2 p) {
   if (!uHasFace) return 0.0;
   float r = length((p - uFace.xy) / uFace.zw);
   float oval = 1.0 - smoothstep(0.8, 1.0, r);
-  float seen = uHasMask ? smoothstep(0.3, 0.7, texture(uClothes, vuv - uMaskShift).a) * (1.0 - smoothstep(1.3, 1.7, r)) : 0.0;
-  return max(oval, seen);
+  if (!uHasMask) return oval;
+  // Never the old clothes: with the head turned, the oval slid down onto the neck and showed the dark
+  // collar of the old shirt through the new one.
+  vec4 m = texture(uClothes, vuv - uMaskShift);
+  float seen = smoothstep(0.3, 0.7, m.a) * (1.0 - smoothstep(1.3, 1.7, r));
+  return max(oval * (1.0 - smoothstep(0.3, 0.7, m.r)), seen);
 }
 // How surely this pixel is a hand or forearm in front of the torso, 0..1: bare skin (uClothes blue)
 // inside a forearm capsule, inside the torso between its joints. Arms hanging at the sides are
 // outside that, so a wide garment drawn over them keeps its sleeves and sides.
 float handInFront(vec2 vuv, vec2 p) {
   float inCore = 1.0 - smoothstep(-6.0, 2.0, coreDist(p));
-  if (inCore <= 0.0) return 0.0;
-  float arm = 0.0;
-  for (int i = 0; i < 2; i++) { if (i >= uArmN) break; arm = max(arm, 1.0 - smoothstep(uArmR[i] - 4.0, uArmR[i] + 2.0, segDist(p, uArm[i].xy, uArm[i].zw))); }
-  float skin = smoothstep(0.3, 0.7, texture(uClothes, vuv - uMaskShift).b);
-  return inCore * arm * skin;
+  vec4 m = texture(uClothes, vuv - uMaskShift);
+  float skin = smoothstep(0.3, 0.7, m.b);
+  float person = smoothstep(0.3, 0.7, m.g);
+  float front = 0.0;
+  for (int i = 0; i < 2; i++) {
+    if (i >= uArmN) break;
+    float arm = 1.0 - smoothstep(uArmR[i] - 4.0, uArmR[i] + 2.0, segDist(p, uArm[i].xy, uArm[i].zw));
+    // A forearm raised towards the face (hand to the chin) is in front of the body all along, sleeve
+    // and all: drawn behind the new garment it vanished, leaving skin-coloured scraps on the chest.
+    vec2 d = uArm[i].zw - uArm[i].xy;
+    float raised = smoothstep(0.2, 0.5, -d.y / max(1.0, length(d)));
+    front = max(front, arm * max(inCore * skin, raised * person));
+  }
+  return front;
 }
 // Signed distance (px) to the body parts this garment replaces (uTorso and uLimb): negative inside.
 float bodyDist(vec2 p) {

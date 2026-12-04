@@ -62,7 +62,7 @@ describe("faceOval", () => {
     const face = faceOval(pose({ 2: [575, 330], 5: [705, 330], 7: [470, 360], 8: [800, 360], 9: [600, 470], 10: [680, 470] }), px)!;
     expect(face.x).toBeCloseTo(640);
     expect(face.y).toBeCloseTo(470);
-    expect(face.ry).toBeCloseTo(182); // reaches 182 px below the mouth: past the chin
+    expect(face.ry).toBeCloseTo(154); // reaches 154 px below the mouth: past the chin
     expect(face.rx).toBeCloseTo(138.6);
   });
 

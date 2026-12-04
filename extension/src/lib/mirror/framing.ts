@@ -61,7 +61,7 @@ const MOUTH_R = 10;
 
 /**
  * An oval over the mouth, chin and beard, from the pose's face points mapped by `map` (to canvas
- * pixels): centred on the mouth, reaching 1.3 eye-to-mouth heights down (past the chin) and about
+ * pixels): centred on the mouth, reaching 1.1 eye-to-mouth heights down (past the chin) and about
  * the jaw's width across. Null when the eyes or mouth aren't seen.
  */
 export function faceOval(lm: Landmark[] | null | undefined, map: (p: Landmark) => { x: number; y: number }): { x: number; y: number; rx: number; ry: number } | null {
@@ -75,5 +75,5 @@ export function faceOval(lm: Landmark[] | null | undefined, map: (p: Landmark) =
   const la = seen(L_EAR), ra = seen(R_EAR);
   const across = la && ra ? Math.hypot(la.x - ra.x, la.y - ra.y) * 0.42 : Math.hypot(le.x - re.x, le.y - re.y) * 0.95;
   if (em < 1 || across < 1) return null;
-  return { x: mouth.x, y: mouth.y, rx: across, ry: em * 1.3 };
+  return { x: mouth.x, y: mouth.y, rx: across, ry: em * 1.1 };
 }
