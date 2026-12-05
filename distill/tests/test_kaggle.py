@@ -139,7 +139,7 @@ class NotebookTests(unittest.TestCase):
         data = src[1].split('"""')[1]
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode("".join(data.split()))), mode="r:gz") as t:
             names = set(t.getnames())
-        for want in ("distill/kaggle/run.py", "distill/make_pairs.py", "distill/train.py", "distill/framing.py", "vton-server/runner.py", "vton-server/student.py"):
+        for want in ("distill/kaggle/run.py", "distill/make_pairs.py", "distill/train.py", "distill/gan.py", "distill/framing.py", "vton-server/runner.py", "vton-server/student.py"):
             self.assertIn(want, names)
         self.assertFalse(any("tests" in n for n in names))
 

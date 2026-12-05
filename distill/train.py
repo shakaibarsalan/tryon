@@ -2,8 +2,9 @@
 
 The student is FASHN with a LoRA adapter (vton-server/student.py). For a sample it starts from the
 teacher's own noise (same seed), takes 1 or 2 conditional Euler steps, and is pulled towards the
-teacher's image: L2 plus LPIPS (if the `lpips` package is there). The base weights stay frozen and
-every block is checkpointed, so it trains on a 16 GB GPU.
+teacher's image: L2 plus LPIPS (if the `lpips` package is there), and with --gan an adversarial loss
+from a discriminator on frozen DINOv2 features that takes the teacher's images as real (gan.py). The
+base weights stay frozen and every block is checkpointed, so it trains on a 16 GB GPU.
 
     python distill/train.py --data data/pairs --out runs/s1 --iters 3000
     torchrun --nproc_per_node 2 distill/train.py ...   # one process per GPU, gradients averaged
@@ -109,6 +110,35 @@ def losses(x, target, lp, lpips_weight: float, box=None):
     return out
 
 
+def sharpness(x, target, box=None) -> float:
+    """Fine detail of the student against the teacher's: mean |Laplacian| ratio inside the picture.
+    1.0 matches the teacher; below is blur, above is leftover noise or grain (an untrained 1-step
+    pass scores about 3)."""
+    import torch
+    import torch.nn.functional as F
+
+    if box is not None:
+        top, bottom, left, right = box
+        x, target = x[..., top:bottom, left:right], target[..., top:bottom, left:right]
+    k = torch.tensor([[0.0, 1.0, 0.0], [1.0, -4.0, 1.0], [0.0, 1.0, 0.0]], device=x.device).view(1, 1, 3, 3).repeat(3, 1, 1, 1)
+    lap = lambda t: F.conv2d(t.float(), k, groups=3).abs().mean()  # noqa: E731
+    return float(lap(x) / lap(target).clamp_min(1e-6))
+
+
+def average_grads(params, dist, world: int) -> None:
+    """All-reduce a list of parameters' gradients in one flat tensor."""
+    import torch
+
+    grads = [prm.grad if prm.grad is not None else torch.zeros_like(prm) for prm in params]
+    flat = torch.cat([g.reshape(-1) for g in grads])
+    dist.all_reduce(flat)
+    flat.div_(world)
+    offset = 0
+    for prm, g in zip(params, grads):
+        prm.grad = flat[offset : offset + g.numel()].view_as(g)
+        offset += g.numel()
+
+
 def spread(total: int, n: int) -> set:
     """n indices spread evenly over range(total), so the held-out samples and the validation grid
     cover each source in the sorted data (ViViD pairs first, then the generated people's)."""
@@ -123,7 +153,7 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
 
     from common import to_uint8
 
-    sums = {n: {"l2": 0.0, "lpips": 0.0} for n in steps_list}
+    sums = {n: {"l2": 0.0, "lpips": 0.0, "sharp": 0.0} for n in steps_list}
     rows = []
     shape = None
     show = spread(len(files), grid)
@@ -139,10 +169,11 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
                 m = losses(x, target, lp, 1.0, box_of(s))
                 sums[n]["l2"] += float(m["l2"])
                 sums[n]["lpips"] += float(m.get("lpips", 0.0))
+                sums[n]["sharp"] += sharpness(x, target, box_of(s))
                 row.append(to_uint8(x.clamp(-1, 1)))
             if j in show:
                 rows.append(np.concatenate(row, axis=1))
-    result = {str(n): {k: round(v / max(1, len(files)), 5) for k, v in d.items() if k == "l2" or lp is not None} for n, d in sums.items()}
+    result = {str(n): {k: round(v / max(1, len(files)), 5) for k, v in d.items() if k != "lpips" or lp is not None} for n, d in sums.items()}
     if rows:
         img = Image.fromarray(np.concatenate(rows, axis=0))
         img.thumbnail((2400, 2400))
@@ -162,6 +193,9 @@ def main() -> int:
     p.add_argument("--steps-list", default="1,2", help="student step counts, taken in turn")
     p.add_argument("--mu", type=float, default=1.5, help="time shift of the student's steps (upstream's 1.5 puts a 2-step student's second pass at t=0.18, nearly all noise; 0 puts it at 0.5)")
     p.add_argument("--lpips", type=float, default=1.0, help="LPIPS weight (0 = L2 only)")
+    p.add_argument("--gan", type=float, default=0.0, help="adversarial weight once ramped up (0 = off; 0.1-0.25 suggested)")
+    p.add_argument("--gan-ramp", type=int, default=200, help="optimizer steps to ramp the adversarial weight up from 0")
+    p.add_argument("--gan-lr", type=float, default=1e-4, help="learning rate of the discriminator heads")
     p.add_argument("--val", type=int, default=24, help="samples held out for validation")
     p.add_argument("--save-every", type=int, default=250)
     p.add_argument("--weights-dir", default=os.environ.get("VTON_WEIGHTS_DIR", os.path.expanduser("~/.cache/tryon-vton/weights")))
@@ -176,6 +210,7 @@ def main() -> int:
 
     import torch
 
+    from gan import d_hinge, g_hinge, mask_outside, ramp, real_fraction
     from student import add_lora, load_student, lora_modules, save_student, student_sample
 
     # Under torchrun each GPU runs this with its own samples; the adapters' gradients are averaged.
@@ -224,7 +259,18 @@ def main() -> int:
     checkpoint_blocks(model)
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
     scaler = torch.amp.GradScaler("cuda") if dtype == torch.float16 else None
+    disc, dparams, dopt = None, [], None
+    if args.gan > 0:
+        from gan import Discriminator
+
+        disc = Discriminator(device, dtype=dtype if str(device).startswith("cuda") else torch.float32)
+        dparams = disc.head_parameters()
+        for prm in dparams:
+            if dist:
+                dist.broadcast(prm.data, 0)
+        dopt = torch.optim.AdamW(dparams, lr=args.gan_lr, betas=(0.0, 0.99), weight_decay=0.0)
     start = 0
+    gan_start = 0
     state_path = os.path.join(args.out, "train-state.pt")
     if args.resume and os.path.exists(state_path):
         st = torch.load(state_path, map_location="cpu")
@@ -233,6 +279,10 @@ def main() -> int:
             m.lora_b.data.copy_(b)
         opt.load_state_dict(st["opt"])
         start = st["iter"]
+        gan_start = st.get("gan_start", start)  # a run that turns --gan on ramps up from here
+        if disc is not None and "disc" in st:
+            disc.head_list.load_state_dict(st["disc"])
+            dopt.load_state_dict(st["dopt"])
         if world == 1:
             rng.setstate(st["rng"])
         else:
@@ -242,6 +292,8 @@ def main() -> int:
     lead = rank == 0
     if lead:
         print(f"student: {len(params) // 2} adapters, {n_params / 1e6:.1f} M parameters; {len(train_files)} train / {len(val_files)} val; {device} {dtype}, {world} GPU(s)", flush=True)
+        if disc is not None:
+            print(f"adversarial: weight {args.gan} after {args.gan_ramp} steps from {gan_start}, {sum(q.numel() for q in dparams) / 1e6:.2f} M discriminator parameters", flush=True)
 
     if start == 0 and lead:
         # The new adapters start at zero, so this is the teacher's network taking 1-2 plain steps.
@@ -254,10 +306,13 @@ def main() -> int:
 
     def save(it: int) -> None:
         if lead:
-            meta = {"iters": it, "steps": steps_list, "mu": args.mu, "lr": args.lr, "data": len(train_files), "gpus": world}
+            meta = {"iters": it, "steps": steps_list, "mu": args.mu, "lr": args.lr, "gan": args.gan, "data": len(train_files), "gpus": world}
             save_student(model, os.path.join(args.out, f"student-{it}.safetensors"), meta)
             save_student(model, os.path.join(args.out, "student.safetensors"), meta)
-            torch.save({"iter": it, "lora": [(m.lora_a.detach().cpu(), m.lora_b.detach().cpu()) for _, m in lora_modules(model)], "opt": opt.state_dict(), "rng": rng.getstate()}, state_path)
+            state = {"iter": it, "lora": [(m.lora_a.detach().cpu(), m.lora_b.detach().cpu()) for _, m in lora_modules(model)], "opt": opt.state_dict(), "rng": rng.getstate(), "gan_start": gan_start}
+            if disc is not None:
+                state.update(disc=disc.head_list.state_dict(), dopt=dopt.state_dict())
+            torch.save(state, state_path)
             val = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, str(it), mu=args.mu)
             print(f"val at {it}: {json.dumps(val)}", flush=True)
             with open(os.path.join(args.out, "val.jsonl"), "a") as f:
@@ -280,27 +335,44 @@ def main() -> int:
             print(f"deadline reached at {it - 1}", flush=True)
             break
         opt.zero_grad(set_to_none=True)
+        if dopt:
+            dopt.zero_grad(set_to_none=True)
+        lam = ramp(it, gan_start, args.gan, args.gan_ramp)
         acc = {}
         for _ in range(args.grad_accum):
             s = load_sample(rng.choice(train_files))
             cond = cond_from_sample(s, device, dtype)
             target = from_uint8(s["target"], device, torch.float32)
             n = next(step_cycle)
+            box = box_of(s)
             x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n, mu=args.mu)
-            m = losses(x, target, lp, args.lpips, box_of(s))
-            loss = m["total"] / args.grad_accum
+            m = losses(x, target, lp, args.lpips, box)
+            loss = m["total"]
+            if disc is not None:
+                c = disc.condition(from_uint8(s["garment"], device, torch.float32))
+                for prm in dparams:
+                    prm.requires_grad_(False)  # the student's loss moves the student only
+                f_fake = disc.features(mask_outside(x.float(), box))
+                m["g"] = g_hinge(disc.heads(f_fake, c))
+                if lam > 0:
+                    loss = loss + lam * m["g"]
+                for prm in dparams:
+                    prm.requires_grad_(True)
+                with torch.no_grad():
+                    f_real = disc.features(mask_outside(target, box))
+                real, fake = disc.heads(f_real, c), disc.heads([f.detach() for f in f_fake], c)
+                m["d"] = d_hinge(real, fake)
+                (m["d"] / args.grad_accum).backward()
+                for k, v in real_fraction(real, fake).items():
+                    acc[k] = acc.get(k, 0.0) + v / args.grad_accum
+            loss = loss / args.grad_accum
             (scaler.scale(loss) if scaler else loss).backward()
             for k, v in m.items():
                 acc[k] = acc.get(k, 0.0) + float(v.detach()) / args.grad_accum
         if dist:
-            grads = [prm.grad if prm.grad is not None else torch.zeros_like(prm) for prm in params]
-            flat = torch.cat([g.reshape(-1) for g in grads])
-            dist.all_reduce(flat)
-            flat.div_(world)
-            offset = 0
-            for prm, g in zip(params, grads):
-                prm.grad = flat[offset : offset + g.numel()].view_as(g)
-                offset += g.numel()
+            average_grads(params, dist, world)
+            if dparams:
+                average_grads(dparams, dist, world)
         if scaler:
             scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -309,10 +381,15 @@ def main() -> int:
             scaler.update()
         else:
             opt.step()
+        if dopt:
+            torch.nn.utils.clip_grad_norm_(dparams, 10.0)
+            dopt.step()
         last = it
         if lead and (it % 10 == 0 or it == start + 1):
             rate = (time.time() - t0) / (it - start)
             line = {"iter": it, **{k: round(v, 5) for k, v in acc.items()}, "s_per_iter": round(rate, 2)}
+            if disc is not None:
+                line["gan_w"] = round(lam, 4)
             if str(device).startswith("cuda"):
                 line["mem_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
             log.write(json.dumps(line) + "\n")
