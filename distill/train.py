@@ -278,6 +278,8 @@ def main() -> int:
             m.lora_a.data.copy_(a)
             m.lora_b.data.copy_(b)
         opt.load_state_dict(st["opt"])
+        for group in opt.param_groups:
+            group["lr"] = args.lr  # the saved state carries the old rate: --lr wins
         start = st["iter"]
         gan_start = st.get("gan_start", start)  # a run that turns --gan on ramps up from here
         if disc is not None and "disc" in st:
