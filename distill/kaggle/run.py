@@ -12,7 +12,8 @@ pairs: fetches a ViViD sample, makes teacher pairs on every GPU until --hours, a
 train: unpacks every pairs-*.tar under /kaggle/input (add the pairs notebook's output as an input),
 carries on from a run/ found there, and trains on all GPUs. Outputs go to /kaggle/working/run.
 people: makes webcam-style people with faces (make_people.py), fetches ViViD's tops only, and makes
-pairs from those (packed the same way; use a --start range of its own).
+pairs from those (packed the same way; use a --start range of its own). A further people run needs
+a new --people-seed (new people) and --seed (other ViViD garments) as well as a new --start.
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
 """
 
@@ -119,11 +120,11 @@ def fetch(clips: int, frames: int, seed: int, extra=()) -> str:
     return out
 
 
-def make_people(count: int, deadline: float) -> str:
+def make_people(count: int, deadline: float, seed: int) -> str:
     out = os.path.join(TMP, "people")
     n = max(1, gpus())
     run_all([
-        (f"gpu{k}", [sys.executable, os.path.join(DISTILL, "make_people.py"), "--out", out, "--count", str(count), "--shard", f"{k}/{n}", "--deadline", str(deadline)], env(CUDA_VISIBLE_DEVICES=k))
+        (f"gpu{k}", [sys.executable, os.path.join(DISTILL, "make_people.py"), "--out", out, "--count", str(count), "--seed", str(seed), "--shard", f"{k}/{n}", "--deadline", str(deadline)], env(CUDA_VISIBLE_DEVICES=k))
         for k in range(n)
     ])
     sample = os.path.join(WORK, "people-sample")
@@ -227,6 +228,7 @@ def main() -> int:
     p.add_argument("--start", type=int, default=0, help="first pair index (use a new range for each pairs session)")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--people", type=int, default=800, help="people to generate (people mode)")
+    p.add_argument("--people-seed", type=int, default=11, help="make_people.py --seed: a new value gives new people (the first run used 11)")
     p.add_argument("--iters", type=int, default=2000)
     p.add_argument("--train-args", default="", help="more train.py arguments, as one string")
     args = p.parse_args()
@@ -246,7 +248,7 @@ def main() -> int:
         result = {"pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
     elif args.mode == "people":
         # About an eighth of the budget for the people (SDXL-Lightning: a few seconds each).
-        people = make_people(args.people, began + args.hours * 3600 / 8)
+        people = make_people(args.people, began + args.hours * 3600 / 8, args.people_seed)
         vivid = fetch(args.clips or 600, 0, args.seed, ["--categories", "upper_body", "--garments-only"])
         out = os.path.join(TMP, "pairs")
         make_pairs(vivid, out, args.pairs, args.start, deadline, persons=people, garments=os.path.join(vivid, "garments", "tops"))
