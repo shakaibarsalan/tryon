@@ -109,7 +109,14 @@ def losses(x, target, lp, lpips_weight: float, box=None):
     return out
 
 
-def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str, grid: int = 3):
+def spread(total: int, n: int) -> set:
+    """n indices spread evenly over range(total), so the held-out samples and the validation grid
+    cover each source in the sorted data (ViViD pairs first, then the generated people's)."""
+    n = min(n, total)
+    return {int((k + 0.5) * total / n) for k in range(n)}
+
+
+def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str, grid: int = 4):
     import torch
     from PIL import Image
     from student import student_sample
@@ -119,6 +126,7 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
     sums = {n: {"l2": 0.0, "lpips": 0.0} for n in steps_list}
     rows = []
     shape = None
+    show = spread(len(files), grid)
     with torch.no_grad():
         for j, f in enumerate(files):
             s = load_sample(f)
@@ -132,7 +140,7 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
                 sums[n]["l2"] += float(m["l2"])
                 sums[n]["lpips"] += float(m.get("lpips", 0.0))
                 row.append(to_uint8(x.clamp(-1, 1)))
-            if j < grid:
+            if j in show:
                 rows.append(np.concatenate(row, axis=1))
     result = {str(n): {k: round(v / max(1, len(files)), 5) for k, v in d.items() if k == "l2" or lp is not None} for n, d in sums.items()}
     if rows:
@@ -186,7 +194,9 @@ def main() -> int:
     if len(files) <= args.val:
         print(f"Only {len(files)} samples in {args.data}: need more than --val {args.val}", file=sys.stderr)
         return 1
-    train_files, val_files = files[: -args.val], files[-args.val :]
+    held = spread(len(files), args.val)
+    train_files = [f for i, f in enumerate(files) if i not in held]
+    val_files = [f for i, f in enumerate(files) if i in held]
     os.makedirs(args.out, exist_ok=True)
     device = args.device or default_device()
     dtype = pick_dtype(args.dtype, device)
