@@ -125,12 +125,14 @@ class FashnRunner:
             self._guide_first_steps_only()
         # A distilled student for live keyframes (student.py), off for everything else.
         self.student: Optional[str] = None
+        self.student_mu = 1.5  # time shift of its steps, from the adapter (train.py --mu)
         if student:
             from student import load_student
 
             info = load_student(self.pipe.tryon_model, student)
             self.student = os.path.basename(student)
-            log.info("student %s loaded (%s)", self.student, {k: info[k] for k in ("rank", "steps") if k in info})
+            self.student_mu = float(info.get("mu", 1.5))
+            log.info("student %s loaded (%s)", self.student, {k: info[k] for k in ("rank", "steps", "mu") if k in info})
         self.load_s = time.time() - t0
         log.info("FASHN VTON 1.5 loaded on %s (%s) in %.1f s", self.device, self.dtype, self.load_s)
 
@@ -378,7 +380,7 @@ class FashnRunner:
             "garment_poses": prepared["garment_pose"],
             "garment_categories": prepared["label"],
         }
-        x = student_sample(model, noise, cond, steps=max(1, min(steps, 4)))
+        x = student_sample(model, noise, cond, steps=max(1, min(steps, 4)), mu=self.student_mu)
         return tensor_to_pil(x[0].float().clamp(-1, 1), unnormalize=True)
 
     def render_live(self, prepared: object, person_bytes: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:

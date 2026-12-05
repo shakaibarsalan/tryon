@@ -116,7 +116,7 @@ def spread(total: int, n: int) -> set:
     return {int((k + 0.5) * total / n) for k in range(n)}
 
 
-def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str, grid: int = 4):
+def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str, grid: int = 4, mu: float = 1.5):
     import torch
     from PIL import Image
     from student import student_sample
@@ -135,7 +135,7 @@ def evaluate(model, files, steps_list, lp, device, dtype, out_dir: str, tag: str
             shape = shape or (1, model.channels_in, *model.input_shape)
             row = [s["ca"], s["garment"], s["target"]]
             for n in steps_list:
-                x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n)
+                x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n, mu=mu)
                 m = losses(x, target, lp, 1.0, box_of(s))
                 sums[n]["l2"] += float(m["l2"])
                 sums[n]["lpips"] += float(m.get("lpips", 0.0))
@@ -160,6 +160,7 @@ def main() -> int:
     p.add_argument("--rank", type=int, default=32)
     p.add_argument("--alpha", type=float, default=32.0)
     p.add_argument("--steps-list", default="1,2", help="student step counts, taken in turn")
+    p.add_argument("--mu", type=float, default=1.5, help="time shift of the student's steps (upstream's 1.5 puts a 2-step student's second pass at t=0.18, nearly all noise; 0 puts it at 0.5)")
     p.add_argument("--lpips", type=float, default=1.0, help="LPIPS weight (0 = L2 only)")
     p.add_argument("--val", type=int, default=24, help="samples held out for validation")
     p.add_argument("--save-every", type=int, default=250)
@@ -211,7 +212,7 @@ def main() -> int:
         if args.student:
             load_student(model, args.student)
         tag = os.path.splitext(os.path.basename(args.student or "base"))[0]
-        print(json.dumps(evaluate(model, val_files, steps_list, lp, device, dtype, args.out, f"eval-{tag}")), flush=True)
+        print(json.dumps(evaluate(model, val_files, steps_list, lp, device, dtype, args.out, f"eval-{tag}", mu=args.mu)), flush=True)
         return 0
 
     add_lora(model, args.rank, args.alpha)
@@ -244,7 +245,7 @@ def main() -> int:
 
     if start == 0 and lead:
         # The new adapters start at zero, so this is the teacher's network taking 1-2 plain steps.
-        base = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, "base")
+        base = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, "base", mu=args.mu)
         print(f"before training: {json.dumps(base)}", flush=True)
         with open(os.path.join(args.out, "val.jsonl"), "a") as f:
             f.write(json.dumps({"iter": 0, "val": base}) + "\n")
@@ -253,11 +254,11 @@ def main() -> int:
 
     def save(it: int) -> None:
         if lead:
-            meta = {"iters": it, "steps": steps_list, "lr": args.lr, "data": len(train_files), "gpus": world}
+            meta = {"iters": it, "steps": steps_list, "mu": args.mu, "lr": args.lr, "data": len(train_files), "gpus": world}
             save_student(model, os.path.join(args.out, f"student-{it}.safetensors"), meta)
             save_student(model, os.path.join(args.out, "student.safetensors"), meta)
             torch.save({"iter": it, "lora": [(m.lora_a.detach().cpu(), m.lora_b.detach().cpu()) for _, m in lora_modules(model)], "opt": opt.state_dict(), "rng": rng.getstate()}, state_path)
-            val = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, str(it))
+            val = evaluate(model, val_files, steps_list, lp, device, dtype, args.out, str(it), mu=args.mu)
             print(f"val at {it}: {json.dumps(val)}", flush=True)
             with open(os.path.join(args.out, "val.jsonl"), "a") as f:
                 f.write(json.dumps({"iter": it, "val": val}) + "\n")
@@ -285,7 +286,7 @@ def main() -> int:
             cond = cond_from_sample(s, device, dtype)
             target = from_uint8(s["target"], device, torch.float32)
             n = next(step_cycle)
-            x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n)
+            x = student_sample(model, noise_for(int(s["seed"]), shape, device, dtype), cond, steps=n, mu=args.mu)
             m = losses(x, target, lp, args.lpips, box_of(s))
             loss = m["total"] / args.grad_accum
             (scaler.scale(loss) if scaler else loss).backward()

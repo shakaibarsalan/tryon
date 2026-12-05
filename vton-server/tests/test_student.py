@@ -71,6 +71,12 @@ class StudentTests(unittest.TestCase):
                 self.assertAlmostEqual(a, b, places=6)
             self.assertEqual((ours[0], ours[-1]), (0.0, 1.0))
 
+    def test_shift_moves_the_two_step_midpoint(self):
+        from student import rf_schedule
+
+        self.assertAlmostEqual(rf_schedule(2)[1], 0.182, places=3)  # upstream's shift: second pass nearly all noise
+        self.assertAlmostEqual(rf_schedule(2, mu=0.0)[1], 0.5, places=6)  # train.py --mu 0: halfway
+
     def test_new_adapters_change_nothing_and_switch(self):
         from student import adapters, add_lora, lora_modules
 
