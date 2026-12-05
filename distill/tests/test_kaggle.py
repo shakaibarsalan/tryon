@@ -109,6 +109,23 @@ class FacingAndPaddingTests(unittest.TestCase):
         self.assertEqual(content_box([0, 2, 0], [0, 1]), (0, 3, 0, 2))  # all black: keep everything
 
 
+class PeoplePromptTests(unittest.TestCase):
+    """make_people.prompt_for: the laptop's own view, and nothing CLIP would cut off (the exact token
+    count is checked on the GPU with SDXL's tokenizer; 52 words measured at most 73 tokens)."""
+
+    def test_prompts_describe_the_webcam_view(self):
+        from make_people import HAIR, prompt_for
+
+        for seed in range(500):
+            text = prompt_for(random.Random(seed))
+            self.assertNotIn("laptop", text)  # drew people seen from across the desk
+            self.assertNotIn("desk", text)
+            self.assertIn("looking into the lens", text)
+            self.assertLessEqual(len(text.split()), 52)
+            if " woman " in text:
+                self.assertFalse(any(h in text for h in HAIR["man"] if h not in HAIR["woman"]))
+
+
 class NotebookTests(unittest.TestCase):
     def test_notebook_carries_the_code_and_the_run(self):
         from build_notebook import notebook

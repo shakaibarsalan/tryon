@@ -23,25 +23,41 @@ BASE = "stabilityai/stable-diffusion-xl-base-1.0"
 LIGHTNING = ("ByteDance/SDXL-Lightning", "sdxl_lightning_4step_unet.safetensors")
 VAE = "madebyollin/sdxl-vae-fp16-fix"
 
-GENDER = ["woman", "man"]
-AGE = ["in their early twenties", "in their late twenties", "in their thirties", "in their forties", "in their fifties", "in their sixties"]
+AGE = ["in their twenties", "in their thirties", "in their forties", "in their fifties", "in their sixties"]
 PEOPLE = ["South Asian", "Pakistani", "Indian", "East Asian", "Southeast Asian", "Black", "white", "Middle Eastern", "Latino", "Arab"]
-BUILD = ["slim", "average build", "broad-shouldered", "heavyset", "athletic"]
-HAIR = ["short hair", "long hair", "curly hair", "hair tied back", "a buzz cut", "wavy shoulder-length hair", "a headscarf", "a beard and short hair", "grey hair"]
-TOP = ["plain t-shirt", "kurta", "hoodie", "knit sweater", "button-up shirt", "blouse", "polo shirt", "tank top", "sweatshirt", "flannel shirt", "shalwar kameez", "denim jacket over a t-shirt"]
+BUILD = ["slim", "average", "stocky", "heavyset", "athletic"]
+HAIR = {
+    "woman": ["short hair", "long hair", "curly hair", "hair tied back", "wavy hair", "a headscarf", "grey hair", "a bob cut"],
+    "man": ["short hair", "curly hair", "a buzz cut", "a beard", "a stubble beard", "grey hair", "long hair", "a moustache"],
+}
+TOP = {
+    "woman": ["plain t-shirt", "kurta", "hoodie", "knit sweater", "button-up shirt", "blouse", "tank top", "sweatshirt", "shalwar kameez", "denim jacket", "cardigan"],
+    "man": ["plain t-shirt", "kurta", "hoodie", "knit sweater", "button-up shirt", "polo shirt", "tank top", "sweatshirt", "flannel shirt", "shalwar kameez", "denim jacket"],
+}
 COLOUR = ["white", "black", "grey", "navy", "olive green", "maroon", "beige", "light blue", "mustard yellow", "striped", "patterned"]
-ROOM = ["a bedroom", "a living room", "a home office", "a small dorm room", "a kitchen", "a room with a bookshelf behind", "a plain wall behind", "a room with curtains behind"]
-LIGHT = ["soft daylight from a window", "warm lamp light in the evening", "overhead room light", "bright daylight", "dim evening light", "light from the side"]
-POSE = ["arms resting at their sides", "hands resting on the desk", "arms relaxed", "shoulders square to the camera"]
+ROOM = ["bedroom", "living room", "home office", "dorm room", "kitchen", "bookshelf behind", "plain wall behind", "curtains behind"]
+LIGHT = ["window daylight", "warm lamp light", "overhead light", "bright daylight", "dim evening light", "side light"]
+POSE = ["arms relaxed", "arms at their sides", "hands resting in front"]
+MAX_TOKENS = 77  # CLIP's limit in both SDXL text encoders: words past it are dropped
 
 
 def prompt_for(rng: random.Random) -> str:
+    """What the laptop's own camera sees on a video call: the person facing the lens, waist up, no
+    laptop or desk in view (an earlier wording drew people seen from across the desk, or in profile,
+    which the extension's snapshot refuses), short enough for CLIP's 77 tokens."""
+    gender = rng.choice(["woman", "man"])
+    build = rng.choice(BUILD)
     return (
-        f"webcam photo from a laptop camera of a {rng.choice(BUILD)} {rng.choice(PEOPLE)} {rng.choice(GENDER)} {rng.choice(AGE)} "
-        f"with {rng.choice(HAIR)}, wearing a {rng.choice(COLOUR)} {rng.choice(TOP)}, sitting at a desk in {rng.choice(ROOM)}, "
-        f"{rng.choice(LIGHT)}, facing the camera, looking at the screen, head, shoulders and chest in view, {rng.choice(POSE)}, "
-        "natural skin, realistic, slightly soft webcam image"
+        f"webcam video call, front view of {'an' if build[0] in 'aeiou' else 'a'} {build} {rng.choice(PEOPLE)} {gender} {rng.choice(AGE)} "
+        f"with {rng.choice(HAIR[gender])}, wearing a {rng.choice(COLOUR)} {rng.choice(TOP[gender])}, sitting upright, "
+        f"looking into the lens, waist-up, chest in frame, {rng.choice(POSE)}, at home, {rng.choice(ROOM)}, "
+        f"{rng.choice(LIGHT)}, realistic photo, natural skin, webcam quality"
     )
+
+
+def longest_prompt(tokenizer, seed: int, tries: int = 2000) -> int:
+    """Token count of the longest of `tries` prompts, so a wording past CLIP's limit fails at once."""
+    return max(len(tokenizer(prompt_for(random.Random(seed * 1_000_003 + i))).input_ids) for i in range(tries))
 
 
 def main() -> int:
@@ -71,6 +87,10 @@ def main() -> int:
     # SDXL-Lightning's own settings: trailing timesteps, no classifier-free guidance.
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
     pipe.set_progress_bar_config(disable=True)
+    longest = longest_prompt(pipe.tokenizer, args.seed)
+    if longest > MAX_TOKENS:
+        sys.exit(f"prompts reach {longest} tokens, over CLIP's {MAX_TOKENS}: shorten the lists in make_people.py")
+    print(f"prompts up to {longest} of {MAX_TOKENS} tokens", flush=True)
 
     log = open(os.path.join(args.out, f"prompts-{k}of{n}.jsonl"), "a")
     made, t0 = 0, time.time()
