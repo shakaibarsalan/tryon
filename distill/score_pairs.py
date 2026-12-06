@@ -69,6 +69,28 @@ def keep(rows: Iterable[Dict[str, object]], min_garment: float = 0.0, max_backgr
     return out
 
 
+def band(rows: Iterable[Dict[str, object]], key: str, lo: float, hi: float, n: int) -> List[str]:
+    """Up to n names with lo <= key <= hi, spread evenly from the lowest score to the highest: the pairs
+    to look at before putting a limit inside that range. key=None picks pairs where garment wasn't measured."""
+    if key is None:
+        hits = sorted(str(r["name"]) for r in rows if r.get("garment") is None)
+    else:
+        hits = [str(r["name"]) for r in sorted((r for r in rows if r.get(key) is not None and lo <= r[key] <= hi), key=lambda r: r[key])]
+    if len(hits) <= n:
+        return hits
+    if n <= 1:
+        return hits[:n]
+    return [hits[round(i * (len(hits) - 1) / (n - 1))] for i in range(n)]
+
+
+def kept_table(rows: Sequence[Dict[str, object]], garments: Sequence[float], backgrounds: Sequence[float]) -> List[str]:
+    """Lines of 'how many pairs pass' for each pair of limits."""
+    lines = ["min_garment \\ max_background " + " ".join(f"{b:>6}" for b in backgrounds)]
+    for g in garments:
+        lines.append(f"{g:<30}" + " ".join(f"{len(keep(rows, g, b)):>6}" for b in backgrounds))
+    return lines
+
+
 # ---------------------------------------------------------------- measuring (numpy)
 
 
@@ -315,6 +337,28 @@ def sheet(paths: Sequence[str], rows: Dict[str, Dict[str, object]], dest: str, t
     out.save(dest, quality=82)
 
 
+REVIEW_BANDS = (("garment", 0.12, 0.24), ("background", 0.10, 0.34))
+REVIEW_GARMENT = (0.0, 0.1, 0.12, 0.15, 0.18, 0.2, 0.24)
+REVIEW_BACKGROUND = (1.0, 0.34, 0.25, 0.2, 0.15, 0.12)
+
+
+def review(scores: str, files: Sequence[str], out: str, n: int = 30) -> List[str]:
+    """No scoring: from an earlier scores.csv, how many pairs each pair of limits keeps, and sheets of the
+    pairs between the clear failures and the bulk (band-*.jpg, no-garment.jpg) to place the limits by eye."""
+    rows = read_scores(scores)
+    by_name = {r["name"]: r for r in rows}
+    by = {os.path.basename(p): p for p in files}
+    os.makedirs(out, exist_ok=True)
+    lines = [f"{len(rows)} pairs scored, {sum(r.get('garment') is None for r in rows)} without a garment score"]
+    lines += kept_table(rows, REVIEW_GARMENT, REVIEW_BACKGROUND)
+    picks = [(key, lo, hi, f"band-{key}-{lo}-{hi}.jpg") for key, lo, hi in REVIEW_BANDS] + [(None, 0, 0, "no-garment.jpg")]
+    for key, lo, hi, dest in picks:
+        names = [m for m in band(rows, key, lo, hi, n) if m in by]
+        sheet([by[m] for m in names], by_name, os.path.join(out, dest), key or "garment")
+        lines.append(f"{dest}: {len(names)} pairs")
+    return lines
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", required=True, help="folder of *.npz samples (or preview *.jpg)")
@@ -322,6 +366,7 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--sheet", type=int, default=24, help="pairs per worst/best sheet")
     p.add_argument("--segmenter", default=None, help="selfie_multiclass_256x256.tflite (downloaded if missing)")
+    p.add_argument("--review", default=None, metavar="SCORES_CSV", help="don't score: count what limits keep and sheet the borderline pairs of this scores.csv")
     args = p.parse_args()
 
     files = sorted(glob.glob(os.path.join(args.data, "*.npz"))) or sorted(glob.glob(os.path.join(args.data, "*.jpg")))
@@ -330,6 +375,10 @@ def main() -> int:
     if not files:
         print(f"no pairs in {args.data}", file=sys.stderr)
         return 1
+    if args.review:
+        for line in review(args.review, files, args.out):
+            print(line, flush=True)
+        return 0
     os.makedirs(args.out, exist_ok=True)
     seg, emb = Segmenter(args.segmenter), Embedder()
     rows: Dict[str, Dict[str, object]] = {}

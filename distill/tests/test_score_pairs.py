@@ -21,7 +21,7 @@ try:
 except ImportError:  # system python
     np = None
 
-from score_pairs import FIELDS, keep, read_scores  # noqa: E402
+from score_pairs import FIELDS, band, keep, kept_table, read_scores  # noqa: E402
 
 
 class KeepTests(unittest.TestCase):
@@ -55,6 +55,20 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(row["garment"], 0.5)
         self.assertIsNone(row["background"])
         self.assertEqual(keep([row], min_garment=0.4, max_background=0.05), {"000001.npz"})
+
+    def test_band_spreads_from_low_to_high(self):
+        rows = [{"name": f"{i:03d}.npz", "garment": i / 100, "background": 0.01} for i in range(100)]
+        rows.append({"name": "none.npz", "garment": None, "background": 0.01})
+        picked = band(rows, "garment", 0.10, 0.20, 3)
+        self.assertEqual(picked, ["010.npz", "015.npz", "020.npz"])  # lowest, middle, highest
+        self.assertEqual(len(band(rows, "garment", 0.10, 0.20, 50)), 11)  # all of them when few
+        self.assertEqual(band(rows, None, 0, 0, 5), ["none.npz"])  # garment not measured
+
+    def test_kept_table(self):
+        lines = kept_table(self.rows, (0.0, 0.3), (1.0, 0.08))
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[1].split()[-2:], ["5", "4"])
+        self.assertEqual(lines[2].split()[-2:], ["3", "2"])
 
 
 @unittest.skipIf(np is None, "numpy not installed")
@@ -113,6 +127,26 @@ class MeasureTests(unittest.TestCase):
             ca, garment, target = load_triplet(path)
         self.assertEqual(ca.shape, (30, 20, 3))
         self.assertLess(abs(int(garment.mean()) - 120), 4)
+
+    def test_review_counts_and_sheets_without_scoring(self):
+        from PIL import Image
+        from score_pairs import review
+
+        with tempfile.TemporaryDirectory() as d:
+            files = []
+            scores = os.path.join(d, "scores.csv")
+            with open(scores, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=FIELDS)
+                w.writeheader()
+                for i, (g, b) in enumerate([(0.15, 0.02), (0.6, 0.2), (None, 0.5), (0.7, 0.01)]):
+                    path = os.path.join(d, f"{i:06d}.jpg")
+                    Image.fromarray(np.full((30, 60, 3), 40 * i, np.uint8)).save(path)
+                    files.append(path)
+                    w.writerow({"name": os.path.basename(path), "garment": "" if g is None else g, "background": b, "face": ""})
+            out = os.path.join(d, "review")
+            lines = review(scores, files, out)
+            self.assertTrue(lines[0].startswith("4 pairs scored, 1 without"))
+            self.assertEqual(sorted(os.listdir(out)), ["band-background-0.1-0.34.jpg", "band-garment-0.12-0.24.jpg", "no-garment.jpg"])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ smoke: a few of each, to measure seconds per pair and per training step before s
 score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with score_pairs.py into
 /kaggle/working/scores (scores.csv and worst/best sheets). A train run that has those scores among its
 inputs passes them to train.py, whose --min-garment / --max-background / --max-face then apply.
+review: (CPU) with a score notebook's output and the same pairs as inputs, no scoring: how many pairs
+each pair of limits keeps, and sheets of the borderline pairs, into /kaggle/working/review.
 """
 
 from __future__ import annotations
@@ -236,7 +238,7 @@ def smoke(args) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review"])
     p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
     p.add_argument("--clips", type=int, default=0)
     p.add_argument("--frames", type=int, default=3)
@@ -252,6 +254,19 @@ def main() -> int:
     began = time.time()
     deadline = began + args.hours * 3600
     os.makedirs(WORK, exist_ok=True)
+    if args.mode == "review":
+        # CPU only, numpy and Pillow (preinstalled): reads an earlier scores.csv, scores nothing.
+        data = unpack_pairs()
+        scores = glob.glob("/kaggle/input/**/scores/scores.csv", recursive=True)
+        if not scores:
+            raise SystemExit("review needs a score notebook's output among the inputs")
+        out = os.path.join(WORK, "review")
+        sh([sys.executable, os.path.join(DISTILL, "score_pairs.py"), "--data", data, "--out", out, "--review", scores[0]], env=env())
+        result = {"sheets": len(glob.glob(os.path.join(out, "*.jpg"))), "hours": round((time.time() - began) / 3600, 2)}
+        print("RESULT " + json.dumps(result), flush=True)
+        with open(os.path.join(WORK, f"DONE-{args.mode}.json"), "w") as f:
+            json.dump(result, f)
+        return 0
     if args.mode == "score":
         # CPU only: no FASHN, no GPU packages.
         sh([sys.executable, "-m", "pip", "install", "-q", *PIP_SCORE])
