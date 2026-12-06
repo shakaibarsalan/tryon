@@ -37,9 +37,9 @@ class KeepTests(unittest.TestCase):
         self.assertEqual(keep(self.rows), {r["name"] for r in self.rows})
 
     def test_each_limit_drops_its_failure(self):
-        self.assertEqual(keep(self.rows, min_garment=0.3, max_background=0.08, max_face=0.03), {"good.npz"})
+        self.assertEqual(keep(self.rows, min_garment=0.3, max_background=0.08, max_face=0.03), {"good.npz", "no-garment-found.npz"})
         self.assertNotIn("lost-logo.npz", keep(self.rows, min_garment=0.3))
-        self.assertNotIn("no-garment-found.npz", keep(self.rows, min_garment=0.3))  # nothing drawn
+        self.assertIn("no-garment-found.npz", keep(self.rows, min_garment=0.3))  # unmeasured: not held against it
         self.assertIn("smeared-table.npz", keep(self.rows, max_face=0.03))  # no face: not held against it
         self.assertNotIn("smeared-table.npz", keep(self.rows, max_background=0.08))
 
@@ -68,7 +68,7 @@ class KeepTests(unittest.TestCase):
         lines = kept_table(self.rows, (0.0, 0.3), (1.0, 0.08))
         self.assertEqual(len(lines), 3)
         self.assertEqual(lines[1].split()[-2:], ["5", "4"])
-        self.assertEqual(lines[2].split()[-2:], ["3", "2"])
+        self.assertEqual(lines[2].split()[-2:], ["4", "3"])
 
 
 @unittest.skipIf(np is None, "numpy not installed")

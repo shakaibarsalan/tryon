@@ -54,12 +54,12 @@ def read_scores(path: str) -> List[Dict[str, object]]:
 
 def keep(rows: Iterable[Dict[str, object]], min_garment: float = 0.0, max_background: float = 1.0, max_face: float = 1.0) -> Set[str]:
     """Names of the pairs that pass. A score that couldn't be measured (no face in view, no clothes
-    found) doesn't count against a pair, except that an unmeasured garment with min_garment > 0 does:
-    if the segmenter finds no new clothes, FASHN probably didn't draw the garment."""
+    found) doesn't count against a pair. The 232 of 6,281 pairs without a garment score (Dec 2026) were
+    about half good try-ons; the bad half were mostly smeared crops that max_background catches."""
     out = set()
     for r in rows:
         g, b, f = r.get("garment"), r.get("background"), r.get("face")
-        if min_garment > 0 and (g is None or g < min_garment):
+        if g is not None and g < min_garment:
             continue
         if b is not None and b > max_background:
             continue
