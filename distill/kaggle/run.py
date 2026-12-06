@@ -20,12 +20,17 @@ score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with sco
 inputs passes them to train.py, whose --min-garment / --max-background / --max-face then apply.
 review: (CPU) with a score notebook's output and the same pairs as inputs, no scoring: how many pairs
 each pair of limits keeps, and sheets of the borderline pairs, into /kaggle/working/review.
+export: (CPU) with a train notebook's output as an input, copies run/student.safetensors to
+/kaggle/working/student-<iter>.safetensors.png and its sha256 into DONE-export.json. Kaggle's output
+viewer hands out a download link only for files it can preview, such as images, so the adapter goes
+under an image name; it is not an image. Rename it back after downloading and check the sha256.
 """
 
 from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -236,9 +241,25 @@ def smoke(args) -> dict:
     }
 
 
+def export_student() -> dict:
+    found = sorted(glob.glob("/kaggle/input/**/run/student.safetensors", recursive=True))
+    if not found:
+        raise SystemExit("export needs a train notebook's output among the inputs")
+    src = found[0]
+    tags = [os.path.basename(f)[len("student-") : -len(".safetensors")] for f in glob.glob(os.path.join(os.path.dirname(src), "student-*.safetensors"))]
+    iters = [int(t) for t in tags if t.isdigit()]
+    name = f"student-{max(iters) if iters else 'last'}.safetensors.png"
+    shutil.copyfile(src, os.path.join(WORK, name))
+    h = hashlib.sha256()
+    with open(src, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return {"file": name, "source": src, "bytes": os.path.getsize(src), "sha256": h.hexdigest()}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review", "export"])
     p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
     p.add_argument("--clips", type=int, default=0)
     p.add_argument("--frames", type=int, default=3)
@@ -254,6 +275,12 @@ def main() -> int:
     began = time.time()
     deadline = began + args.hours * 3600
     os.makedirs(WORK, exist_ok=True)
+    if args.mode == "export":
+        result = export_student()
+        print("RESULT " + json.dumps(result), flush=True)
+        with open(os.path.join(WORK, f"DONE-{args.mode}.json"), "w") as f:
+            json.dump(result, f)
+        return 0
     if args.mode == "review":
         # CPU only, numpy and Pillow (preinstalled): reads an earlier scores.csv, scores nothing.
         data = unpack_pairs()
