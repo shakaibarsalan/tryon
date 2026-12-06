@@ -233,4 +233,4 @@ MIT. See [LICENSE](LICENSE). AI models and provider APIs have their own terms; t
 
 ## Author
 
-Shakaib Arsalan · [shakaib.vercel.app](https://shakaib.vercel.app) · [LinkedIn](https://www.linkedin.com/in/shakaib-arsalan)
+Shakaib Arsalan · [shakaib.tech](https://shakaib.tech) · [LinkedIn](https://www.linkedin.com/in/shakaib-arsalan)
