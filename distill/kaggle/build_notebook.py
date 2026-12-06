@@ -79,7 +79,7 @@ def notebook(mode: str, run_args: str, root: str = ROOT) -> dict:
     intro = (
         f"# Try-On: distil FASHN VTON 1.5 ({mode})\n\n"
         f"Built by `distill/kaggle/build_notebook.py` from commit `{commit(root)}`. "
-        "Needs **GPU T4 x2** and **Internet on**. Runs `distill/kaggle/run.py "
+        f"Needs **{'CPU (no accelerator)' if mode == 'score' else 'GPU T4 x2'}** and **Internet on**. Runs `distill/kaggle/run.py "
         f"{args}`; see its docstring for what it does and where it writes.\n"
     )
     return {
@@ -87,7 +87,7 @@ def notebook(mode: str, run_args: str, root: str = ROOT) -> dict:
         "metadata": {
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
-            "kaggle": {"accelerator": "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": True, "language": "python", "sourceType": "notebook"},
+            "kaggle": {"accelerator": "none" if mode == "score" else "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": mode != "score", "language": "python", "sourceType": "notebook"},
         },
         "nbformat": 4,
         "nbformat_minor": 4,
@@ -96,7 +96,7 @@ def notebook(mode: str, run_args: str, root: str = ROOT) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score"])
     p.add_argument("--run-args", default="", help="more run.py arguments, as one string")
     p.add_argument("-o", "--out", required=True)
     args = p.parse_args()

@@ -15,6 +15,9 @@ people: makes webcam-style people with faces (make_people.py), fetches ViViD's t
 pairs from those (packed the same way; use a --start range of its own). A further people run needs
 a new --people-seed (new people) and --seed (other ViViD garments) as well as a new --start.
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
+score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with score_pairs.py into
+/kaggle/working/scores (scores.csv and worst/best sheets). A train run that has those scores among its
+inputs passes them to train.py, whose --min-garment / --max-background / --max-face then apply.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ UPSTREAM_COMMIT = "7c0f10a"  # the commit the Mac's render server runs
 PIP = ["onnxruntime-gpu==1.32.0"]
 PIP_NO_DEPS = ["fashn-human-parser==0.1.1", "lpips==0.1.4", "einops==0.8.2"]
 PIP_PEOPLE = ["diffusers==0.43.0", "accelerate==1.16.0"]
+PIP_SCORE = ["ai-edge-litert==2.4.1"]
 
 TMP = "/tmp/tryon"
 WORK = os.environ.get("TRYON_WORK", "/kaggle/working")
@@ -167,6 +171,18 @@ def pack(src: str, tag: str, per_tar: int = 400) -> None:
     print(f"{len(files)} pairs packed", flush=True)
 
 
+def unpack_pairs() -> str:
+    """Every pairs-*.tar under /kaggle/input, unpacked into one folder of samples."""
+    data = os.path.join(TMP, "pairs")
+    os.makedirs(data, exist_ok=True)
+    tars = sorted(glob.glob("/kaggle/input/**/pairs-*.tar", recursive=True))
+    for t in tars:
+        with tarfile.open(t) as tf:
+            tf.extractall(data)
+    print(f"{len(tars)} tars, {len(glob.glob(os.path.join(data, '*.npz')))} pairs", flush=True)
+    return data
+
+
 def train(data: str, out: str, args_list, deadline: float, devices: int) -> None:
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node", str(devices)] if devices > 1 else [sys.executable]
     cmd += [os.path.join(DISTILL, "train.py"), "--data", data, "--out", out, "--dtype", "float16", "--deadline", str(deadline), *args_list]
@@ -220,7 +236,7 @@ def smoke(args) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score"])
     p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
     p.add_argument("--clips", type=int, default=0)
     p.add_argument("--frames", type=int, default=3)
@@ -236,6 +252,19 @@ def main() -> int:
     began = time.time()
     deadline = began + args.hours * 3600
     os.makedirs(WORK, exist_ok=True)
+    if args.mode == "score":
+        # CPU only: no FASHN, no GPU packages.
+        sh([sys.executable, "-m", "pip", "install", "-q", *PIP_SCORE])
+        data = unpack_pairs()
+        out = os.path.join(WORK, "scores")
+        sh([sys.executable, os.path.join(DISTILL, "score_pairs.py"), "--data", data, "--out", out], env=env())
+        with open(os.path.join(out, "scores.csv")) as f:
+            result = {"scored": sum(1 for _ in f) - 1}
+        result["hours"] = round((time.time() - began) / 3600, 2)
+        print("RESULT " + json.dumps(result), flush=True)
+        with open(os.path.join(WORK, f"DONE-{args.mode}.json"), "w") as f:
+            json.dump(result, f)
+        return 0
     setup(PIP_PEOPLE if args.mode == "people" else ())
     if args.mode == "smoke":
         result = smoke(args)
@@ -256,15 +285,13 @@ def main() -> int:
         secs = pair_seconds(out)
         result = {"people": len(glob.glob(os.path.join(people, "*.jpg"))), "pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
     else:
-        data = os.path.join(TMP, "pairs")
-        os.makedirs(data, exist_ok=True)
-        tars = sorted(glob.glob("/kaggle/input/**/pairs-*.tar", recursive=True))
-        for t in tars:
-            with tarfile.open(t) as tf:
-                tf.extractall(data)
-        print(f"{len(tars)} tars, {len(glob.glob(os.path.join(data, '*.npz')))} pairs", flush=True)
+        data = unpack_pairs()
         out = os.path.join(WORK, "run")
         extra = ["--iters", str(args.iters), *args.train_args.split()]
+        scores = glob.glob("/kaggle/input/**/scores/scores.csv", recursive=True)
+        if scores:
+            extra += ["--scores", scores[0]]
+            print(f"pair scores from {scores[0]}", flush=True)
         states = glob.glob("/kaggle/input/**/run/train-state.pt", recursive=True)
         if states:
             shutil.copytree(os.path.dirname(states[0]), out, dirs_exist_ok=True)

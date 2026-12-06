@@ -197,6 +197,10 @@ def main() -> int:
     p.add_argument("--gan-ramp", type=int, default=200, help="optimizer steps to ramp the adversarial weight up from 0")
     p.add_argument("--gan-lr", type=float, default=1e-4, help="learning rate of the discriminator heads")
     p.add_argument("--val", type=int, default=24, help="samples held out for validation")
+    p.add_argument("--scores", default=None, help="score_pairs.py scores.csv: leave out the pairs that fail the limits below")
+    p.add_argument("--min-garment", type=float, default=0.0, help="with --scores: least garment score to keep a pair")
+    p.add_argument("--max-background", type=float, default=1.0, help="with --scores: most background change to keep a pair")
+    p.add_argument("--max-face", type=float, default=1.0, help="with --scores: most face change to keep a pair")
     p.add_argument("--save-every", type=int, default=250)
     p.add_argument("--weights-dir", default=os.environ.get("VTON_WEIGHTS_DIR", os.path.expanduser("~/.cache/tryon-vton/weights")))
     p.add_argument("--device", default=None)
@@ -227,6 +231,16 @@ def main() -> int:
         dist.init_process_group("nccl", timeout=datetime.timedelta(minutes=60))
 
     files = sorted(glob.glob(os.path.join(args.data, "*.npz")))
+    if args.scores:
+        from score_pairs import keep, read_scores
+
+        rows = read_scores(args.scores)
+        kept = keep(rows, args.min_garment, args.max_background, args.max_face)
+        scored = {str(r["name"]) for r in rows}
+        before = len(files)
+        files = [f for f in files if os.path.basename(f) not in scored or os.path.basename(f) in kept]
+        if rank == 0:
+            print(f"scores: kept {len(files)} of {before} pairs ({before - len(files)} left out by --min-garment {args.min_garment} --max-background {args.max_background} --max-face {args.max_face})", flush=True)
     if len(files) <= args.val:
         print(f"Only {len(files)} samples in {args.data}: need more than --val {args.val}", file=sys.stderr)
         return 1
