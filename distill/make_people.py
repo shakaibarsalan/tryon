@@ -38,10 +38,15 @@ COLOUR = ["white", "black", "grey", "navy", "olive green", "maroon", "beige", "l
 ROOM = ["bedroom", "living room", "home office", "dorm room", "kitchen", "bookshelf behind", "plain wall behind", "curtains behind"]
 LIGHT = ["window daylight", "warm lamp light", "overhead light", "bright daylight", "dim evening light", "side light"]
 POSE = ["arms relaxed", "arms at their sides", "hands resting in front"]
+# Hands and forearms in front of the body, wrists below the shoulders (the snapshot refuses a raised
+# hand): the student turned his raised forearm into a grey blob on 7 Dec 2026, and the pairs so far
+# have almost no arm in front of the garment.
+IN_FRONT = ["chin resting on one hand", "one hand touching their chin", "arms crossed", "one hand on their chest",
+            "holding a mug at chest height", "hands clasped at chest height", "one hand at their collar", "elbow up, hand at chin"]
 MAX_TOKENS = 77  # CLIP's limit in both SDXL text encoders: words past it are dropped
 
 
-def prompt_for(rng: random.Random) -> str:
+def prompt_for(rng: random.Random, poses=POSE) -> str:
     """What the laptop's own camera sees on a video call: the person facing the lens, waist up, no
     laptop or desk in view (an earlier wording drew people seen from across the desk, or in profile,
     which the extension's snapshot refuses), short enough for CLIP's 77 tokens."""
@@ -50,14 +55,14 @@ def prompt_for(rng: random.Random) -> str:
     return (
         f"webcam video call, front view of {'an' if build[0] in 'aeiou' else 'a'} {build} {rng.choice(PEOPLE)} {gender} {rng.choice(AGE)} "
         f"with {rng.choice(HAIR[gender])}, wearing a {rng.choice(COLOUR)} {rng.choice(TOP[gender])}, sitting upright, "
-        f"looking into the lens, waist-up, chest in frame, {rng.choice(POSE)}, at home, {rng.choice(ROOM)}, "
+        f"looking into the lens, waist-up, chest in frame, {rng.choice(poses)}, at home, {rng.choice(ROOM)}, "
         f"{rng.choice(LIGHT)}, realistic photo, natural skin, webcam quality"
     )
 
 
-def longest_prompt(tokenizer, seed: int, tries: int = 2000) -> int:
+def longest_prompt(tokenizer, seed: int, tries: int = 2000, poses=POSE) -> int:
     """Token count of the longest of `tries` prompts, so a wording past CLIP's limit fails at once."""
-    return max(len(tokenizer(prompt_for(random.Random(seed * 1_000_003 + i))).input_ids) for i in range(tries))
+    return max(len(tokenizer(prompt_for(random.Random(seed * 1_000_003 + i), poses)).input_ids) for i in range(tries))
 
 
 def main() -> int:
@@ -70,6 +75,7 @@ def main() -> int:
     p.add_argument("--height", type=int, default=768)
     p.add_argument("--device", default="cuda")
     p.add_argument("--deadline", type=float, default=0, help="stop after this Unix time (0 = no limit)")
+    p.add_argument("--poses", choices=["relaxed", "in-front"], default="relaxed", help="in-front: hands and forearms in front of the body")
     args = p.parse_args()
 
     import torch
@@ -87,7 +93,8 @@ def main() -> int:
     # SDXL-Lightning's own settings: trailing timesteps, no classifier-free guidance.
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
     pipe.set_progress_bar_config(disable=True)
-    longest = longest_prompt(pipe.tokenizer, args.seed)
+    poses = IN_FRONT if args.poses == "in-front" else POSE
+    longest = longest_prompt(pipe.tokenizer, args.seed, poses=poses)
     if longest > MAX_TOKENS:
         sys.exit(f"prompts reach {longest} tokens, over CLIP's {MAX_TOKENS}: shorten the lists in make_people.py")
     print(f"prompts up to {longest} of {MAX_TOKENS} tokens", flush=True)
@@ -104,7 +111,7 @@ def main() -> int:
             print("deadline reached", flush=True)
             break
         rng = random.Random(args.seed * 1_000_003 + i)
-        prompt = prompt_for(rng)
+        prompt = prompt_for(rng, poses)
         g = torch.Generator(args.device).manual_seed(args.seed * 7919 + i)
         image = pipe(prompt, num_inference_steps=4, guidance_scale=0.0, width=args.width, height=args.height, generator=g).images[0]
         image.save(path + ".part.jpg", quality=92)
