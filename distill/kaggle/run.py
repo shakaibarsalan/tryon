@@ -14,7 +14,8 @@ carries on from a run/ found there, and trains on all GPUs. Outputs go to /kaggl
 people: makes webcam-style people with faces (make_people.py), fetches ViViD's tops only, and makes
 pairs from those (packed the same way; use a --start range of its own). A further people run needs
 a new --people-seed (new people) and --seed (other ViViD garments) as well as a new --start.
---poses in-front makes people with a hand or forearm in front of the body (chin on a hand, arms crossed).
+--poses in-front makes people with a hand or forearm in front of the body (chin on a hand, arms crossed);
+--poses hand-at-face only a raised forearm with the hand at the face, in long sleeves.
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
 score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with score_pairs.py into
 /kaggle/working/scores (scores.csv and worst/best sheets). A train run that has those scores among its
@@ -270,7 +271,7 @@ def main() -> int:
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--people", type=int, default=800, help="people to generate (people mode)")
     p.add_argument("--people-seed", type=int, default=11, help="make_people.py --seed: a new value gives new people (the first run used 11)")
-    p.add_argument("--poses", choices=["relaxed", "in-front"], default="relaxed", help="make_people.py --poses (in-front: hands and forearms in front of the body)")
+    p.add_argument("--poses", choices=["relaxed", "in-front", "hand-at-face"], default="relaxed", help="make_people.py --poses (in-front: hands and forearms in front of the body; hand-at-face: a raised forearm with the hand at the face)")
     p.add_argument("--iters", type=int, default=2000)
     p.add_argument("--train-args", default="", help="more train.py arguments, as one string")
     args = p.parse_args()

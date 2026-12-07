@@ -43,17 +43,36 @@ POSE = ["arms relaxed", "arms at their sides", "hands resting in front"]
 # have almost no arm in front of the garment.
 IN_FRONT = ["chin resting on one hand", "one hand touching their chin", "arms crossed", "one hand on their chest",
             "holding a mug at chest height", "hands clasped at chest height", "one hand at their collar", "elbow up, hand at chin"]
+# A raised forearm across the chest with the hand at the face, in long sleeves: what the round 5 student
+# still turned into a grey blob on his real frames (8 Dec 2026). people3/people4 drew this pose in only
+# ~2 of 48 samples, as the pose sat late in the prompt, so this set puts it right after the person.
+HAND_AT_FACE = ["resting their chin on one hand", "one hand at their chin, thinking", "one hand on their cheek",
+                "chin on a fist, elbow low", "fingers touching their lips", "rubbing their chin with one hand",
+                "forearm across the chest, hand at jaw", "one hand over their mouth, thinking"]
+SHORT_SLEEVES = {"plain t-shirt", "tank top", "polo shirt"}
+POSE_SETS = {"relaxed": POSE, "in-front": IN_FRONT, "hand-at-face": HAND_AT_FACE}
 MAX_TOKENS = 77  # CLIP's limit in both SDXL text encoders: words past it are dropped
 
 
 def prompt_for(rng: random.Random, poses=POSE) -> str:
     """What the laptop's own camera sees on a video call: the person facing the lens, waist up, no
     laptop or desk in view (an earlier wording drew people seen from across the desk, or in profile,
-    which the extension's snapshot refuses), short enough for CLIP's 77 tokens."""
+    which the extension's snapshot refuses), short enough for CLIP's 77 tokens. With HAND_AT_FACE the
+    pose comes right after the person (SDXL mostly ignored it late in the prompt) and the top has
+    long sleeves (the sleeve on the raised forearm is the hard case)."""
     gender = rng.choice(["woman", "man"])
     build = rng.choice(BUILD)
+    person = f"{'an' if build[0] in 'aeiou' else 'a'} {build} {rng.choice(PEOPLE)} {gender} {rng.choice(AGE)}"
+    if poses is HAND_AT_FACE:
+        pose = rng.choice(poses)
+        top = rng.choice([t for t in TOP[gender] if t not in SHORT_SLEEVES])
+        return (
+            f"webcam video call, front view of {person}, {pose}, with {rng.choice(HAIR[gender])}, "
+            f"wearing a long-sleeved {rng.choice(COLOUR)} {top}, looking into the lens, waist-up, "
+            f"at home, {rng.choice(ROOM)}, {rng.choice(LIGHT)}, realistic photo, natural skin, webcam quality"
+        )
     return (
-        f"webcam video call, front view of {'an' if build[0] in 'aeiou' else 'a'} {build} {rng.choice(PEOPLE)} {gender} {rng.choice(AGE)} "
+        f"webcam video call, front view of {person} "
         f"with {rng.choice(HAIR[gender])}, wearing a {rng.choice(COLOUR)} {rng.choice(TOP[gender])}, sitting upright, "
         f"looking into the lens, waist-up, chest in frame, {rng.choice(poses)}, at home, {rng.choice(ROOM)}, "
         f"{rng.choice(LIGHT)}, realistic photo, natural skin, webcam quality"
@@ -75,7 +94,7 @@ def main() -> int:
     p.add_argument("--height", type=int, default=768)
     p.add_argument("--device", default="cuda")
     p.add_argument("--deadline", type=float, default=0, help="stop after this Unix time (0 = no limit)")
-    p.add_argument("--poses", choices=["relaxed", "in-front"], default="relaxed", help="in-front: hands and forearms in front of the body")
+    p.add_argument("--poses", choices=sorted(POSE_SETS), default="relaxed", help="in-front: hands and forearms in front of the body; hand-at-face: a raised forearm with the hand at the face, long sleeves")
     args = p.parse_args()
 
     import torch
@@ -93,7 +112,7 @@ def main() -> int:
     # SDXL-Lightning's own settings: trailing timesteps, no classifier-free guidance.
     pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
     pipe.set_progress_bar_config(disable=True)
-    poses = IN_FRONT if args.poses == "in-front" else POSE
+    poses = POSE_SETS[args.poses]
     longest = longest_prompt(pipe.tokenizer, args.seed, poses=poses)
     if longest > MAX_TOKENS:
         sys.exit(f"prompts reach {longest} tokens, over CLIP's {MAX_TOKENS}: shorten the lists in make_people.py")

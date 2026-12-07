@@ -126,6 +126,20 @@ class PeoplePromptTests(unittest.TestCase):
                 self.assertFalse(any(h in text for h in HAIR["man"] if h not in HAIR["woman"]))
 
 
+    def test_hand_at_face_prompts_lead_with_the_pose_in_long_sleeves(self):
+        from make_people import HAND_AT_FACE, SHORT_SLEEVES, prompt_for
+
+        for seed in range(500):
+            text = prompt_for(random.Random(seed), HAND_AT_FACE)
+            pose = next(p for p in HAND_AT_FACE if p in text)
+            self.assertLess(text.index(pose), text.index("wearing"))
+            self.assertIn("long-sleeved", text)
+            self.assertFalse(any(t in text for t in SHORT_SLEEVES))
+            self.assertIn("looking into the lens", text)
+            self.assertNotIn("laptop", text)
+            self.assertLessEqual(len(text.split()), 52)
+
+
 class NotebookTests(unittest.TestCase):
     def test_notebook_carries_the_code_and_the_run(self):
         from build_notebook import notebook
