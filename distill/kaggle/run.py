@@ -18,7 +18,8 @@ a new --people-seed (new people) and --seed (other ViViD garments) as well as a 
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
 score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with score_pairs.py into
 /kaggle/working/scores (scores.csv and worst/best sheets). A train run that has those scores among its
-inputs passes them to train.py, whose --min-garment / --max-background / --max-face then apply.
+inputs passes them all to train.py (one score run per batch of new pairs is fine), whose --min-garment /
+--max-background / --max-face then apply.
 review: (CPU) with a score notebook's output and the same pairs as inputs, no scoring: how many pairs
 each pair of limits keeps, and sheets of the borderline pairs, into /kaggle/working/review.
 export: (CPU) with a train notebook's output as an input, copies run/student.safetensors to
@@ -332,10 +333,10 @@ def main() -> int:
         data = unpack_pairs()
         out = os.path.join(WORK, "run")
         extra = ["--iters", str(args.iters), *args.train_args.split()]
-        scores = glob.glob("/kaggle/input/**/scores/scores.csv", recursive=True)
+        scores = sorted(glob.glob("/kaggle/input/**/scores/scores.csv", recursive=True))
         if scores:
-            extra += ["--scores", scores[0]]
-            print(f"pair scores from {scores[0]}", flush=True)
+            extra += ["--scores", *scores]
+            print(f"pair scores from {', '.join(scores)}", flush=True)
         states = glob.glob("/kaggle/input/**/run/train-state.pt", recursive=True)
         if states:
             shutil.copytree(os.path.dirname(states[0]), out, dirs_exist_ok=True)

@@ -197,7 +197,7 @@ def main() -> int:
     p.add_argument("--gan-ramp", type=int, default=200, help="optimizer steps to ramp the adversarial weight up from 0")
     p.add_argument("--gan-lr", type=float, default=1e-4, help="learning rate of the discriminator heads")
     p.add_argument("--val", type=int, default=24, help="samples held out for validation")
-    p.add_argument("--scores", default=None, help="score_pairs.py scores.csv: leave out the pairs that fail the limits below")
+    p.add_argument("--scores", nargs="+", default=None, help="score_pairs.py scores.csv files (one or more, for pairs scored in separate runs): leave out the pairs that fail the limits below")
     p.add_argument("--min-garment", type=float, default=0.0, help="with --scores: least garment score to keep a pair")
     p.add_argument("--max-background", type=float, default=1.0, help="with --scores: most background change to keep a pair")
     p.add_argument("--max-face", type=float, default=1.0, help="with --scores: most face change to keep a pair")
@@ -234,7 +234,7 @@ def main() -> int:
     if args.scores:
         from score_pairs import keep, read_scores
 
-        rows = read_scores(args.scores)
+        rows = [r for path in args.scores for r in read_scores(path)]
         kept = keep(rows, args.min_garment, args.max_background, args.max_face)
         scored = {str(r["name"]) for r in rows}
         before = len(files)
