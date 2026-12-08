@@ -15,7 +15,8 @@ people: makes webcam-style people with faces (make_people.py), fetches ViViD's t
 pairs from those (packed the same way; use a --start range of its own). A further people run needs
 a new --people-seed (new people) and --seed (other ViViD garments) as well as a new --start.
 --poses in-front makes people with a hand or forearm in front of the body (chin on a hand, arms crossed);
---poses hand-at-face only a raised forearm with the hand at the face, in long sleeves.
+--poses hand-at-face only a raised forearm with the hand at the face, in long sleeves; --sleeves short then
+gives them only short-sleeved or sleeveless tops, so the teacher has to draw the bare forearm.
 smoke: a few of each, to measure seconds per pair and per training step before spending the quota.
 score: (CPU, no GPU quota) scores every pairs-*.tar under /kaggle/input with score_pairs.py into
 /kaggle/working/scores (scores.csv and worst/best sheets). A train run that has those scores among its
@@ -272,6 +273,7 @@ def main() -> int:
     p.add_argument("--people", type=int, default=800, help="people to generate (people mode)")
     p.add_argument("--people-seed", type=int, default=11, help="make_people.py --seed: a new value gives new people (the first run used 11)")
     p.add_argument("--poses", choices=["relaxed", "in-front", "hand-at-face"], default="relaxed", help="make_people.py --poses (in-front: hands and forearms in front of the body; hand-at-face: a raised forearm with the hand at the face)")
+    p.add_argument("--sleeves", choices=["any", "short", "long"], default="any", help="people mode: only ViViD tops with short sleeves (or none) or long sleeves, sorted by sleeves.py (CLIP)")
     p.add_argument("--iters", type=int, default=2000)
     p.add_argument("--train-args", default="", help="more train.py arguments, as one string")
     args = p.parse_args()
@@ -325,8 +327,13 @@ def main() -> int:
         # About an eighth of the budget for the people (SDXL-Lightning: a few seconds each).
         people = make_people(args.people, began + args.hours * 3600 / 8, args.people_seed, args.poses)
         vivid = fetch(args.clips or 600, 0, args.seed, ["--categories", "upper_body", "--garments-only"])
+        garments = os.path.join(vivid, "garments", "tops")
+        if args.sleeves != "any":
+            chosen = os.path.join(TMP, f"tops-{args.sleeves}")
+            sh([sys.executable, os.path.join(DISTILL, "sleeves.py"), "--garments", garments, "--out", chosen, "--keep", args.sleeves], env=env())
+            garments = chosen
         out = os.path.join(TMP, "pairs")
-        make_pairs(vivid, out, args.pairs, args.start, deadline, persons=people, garments=os.path.join(vivid, "garments", "tops"))
+        make_pairs(vivid, out, args.pairs, args.start, deadline, persons=people, garments=garments)
         pack(out, f"{args.start:06d}")
         secs = pair_seconds(out)
         result = {"people": len(glob.glob(os.path.join(people, "*.jpg"))), "pairs": len(secs), "mean_seconds": round(sum(secs) / max(1, len(secs)), 1)}
