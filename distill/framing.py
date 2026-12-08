@@ -1,8 +1,8 @@
 """Webcam-style framing for teacher pairs.
 
 Live AI sends the extension's snapshot crop (extension/src/lib/mirror/framing.ts, planSnapshot): a
-laptop camera's full frame height, centred on the shoulders, at least portrait 3:4 and 2.4 shoulder
-widths wide, with at least 0.6 shoulder widths of chest below the shoulders. ViViD's people are
+laptop camera's full frame height, centred on the shoulders, portrait 3:4 unless the shoulders need
+more (at least 1.4 shoulder widths wide), with at least 0.6 shoulder widths of chest below the shoulders. ViViD's people are
 full-body catwalk shots, so for tops a share of the pairs crops them to that framing instead: a little
 head room, the bottom edge between mid-chest and the waist, and a webcam's JPEG compression.
 
@@ -18,7 +18,7 @@ from typing import Optional, Sequence, Tuple
 NOSE, L_SHOULDER, R_SHOULDER, L_WRIST, R_WRIST = 0, 5, 6, 9, 10
 SEEN = 0.3  # keypoint score that counts as visible (runner.VISIBLE)
 MIN_CHEST = 0.6  # framing.ts MIN_CHEST: shoulder widths of chest the extension needs below the shoulders
-ARMS = 2.4  # framing.ts: crop width in shoulder widths, so the sleeves stay inside
+MIN_WIDTH = 1.4  # framing.ts MIN_WIDTH: least crop width in shoulder widths (shoulders and upper arms)
 
 
 def webcam_box(points: Sequence[Sequence[float]], width: int, height: int, rng: random.Random) -> Optional[Tuple[int, int, int, int]]:
@@ -39,14 +39,14 @@ def webcam_box(points: Sequence[Sequence[float]], width: int, height: int, rng: 
     bottom = min(float(height), my + rng.uniform(MIN_CHEST + 0.15, 1.5) * sw)
     if bottom - my < MIN_CHEST * sw:
         return None
-    w = min(float(width), max((bottom - top) * 3 / 4, ARMS * sw))
+    w = min(float(width), max((bottom - top) * 3 / 4, MIN_WIDTH * sw))
     left = min(max(mx - w / 2, 0.0), width - w)
     return int(round(left)), int(round(top)), int(round(left + w)), int(round(bottom))
 
 
 def snapshot_box(points: Sequence[Sequence[float]], width: int, height: int) -> Optional[Tuple[int, int, int, int]]:
     """The crop the extension sends from a whole webcam frame (framing.ts planSnapshot, with COCO
-    keypoints): full height, centred on the shoulders, max(3:4, 2.4 shoulder widths) wide. None where
+    keypoints): full height, centred on the shoulders, max(3:4, 1.4 shoulder widths) wide. None where
     the extension would ask the person to change something first: shoulders unseen, not facing the
     camera, a hand raised above the shoulders, or too little chest in view."""
     if len(points) <= R_WRIST:
@@ -62,7 +62,7 @@ def snapshot_box(points: Sequence[Sequence[float]], width: int, height: int) -> 
         return None
     if height - my < MIN_CHEST * sw:
         return None
-    w = min(width, max(round(height * 3 / 4), round(sw * ARMS)))
+    w = min(width, max(round(height * 3 / 4), round(sw * MIN_WIDTH)))
     left = round(min(max(mx - w / 2, 0), width - w))
     return left, 0, left + w, height
 

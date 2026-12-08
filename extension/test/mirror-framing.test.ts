@@ -24,17 +24,20 @@ describe("planSnapshot", () => {
     expect(planSnapshot(close, W, H, "tops", portrait)).toEqual({ problem: "Sit back a little, so your chest shows." });
   });
 
-  it("sends a crop around the shoulders, at least portrait 3:4", () => {
+  it("sends a portrait 3:4 crop around the shoulders", () => {
     const far = pose({ 0: [640, 200], 11: [740, 260], 12: [540, 262] }); // 200 px apart
     expect(planSnapshot(far, W, H, "tops", portrait)).toEqual({ crop: { sx: 370, sy: 0, sw: 540, sh: 720 } });
-    // 300 px apart: 2.4 shoulder widths keeps both arms in.
-    expect(planSnapshot(back, W, H, "tops", portrait)).toEqual({ crop: { sx: 280, sy: 0, sw: 720, sh: 720 } });
+    // 300 px apart: still 3:4 (the elbows may fall outside; the mirror's own 3:4 view leaves them out too).
+    expect(planSnapshot(back, W, H, "tops", portrait)).toEqual({ crop: { sx: 370, sy: 0, sw: 540, sh: 720 } });
+    // Off centre, the crop follows the shoulders, not the middle of the frame.
+    const left = pose({ 0: [400, 250], 11: [550, 350], 12: [250, 352] });
+    expect(planSnapshot(left, W, H, "tops", portrait)).toEqual({ crop: { sx: 130, sy: 0, sw: 540, sh: 720 } });
   });
 
   it("widens the crop to keep broad shoulders in it", () => {
     const near = pose({ 0: [640, 220], 11: [880, 330], 12: [400, 330] }); // 480 px apart
     const plan = planSnapshot(near, W, H, "tops", portrait);
-    expect(plan).toEqual({ crop: { sx: 64, sy: 0, sw: 1152, sh: 720 } });
+    expect(plan).toEqual({ crop: { sx: 304, sy: 0, sw: 672, sh: 720 } }); // 1.4 shoulder widths
     // Off to one side, the crop stays inside the frame.
     const side = pose({ 0: [1100, 220], 11: [1250, 330], 12: [950, 330] });
     const s = planSnapshot(side, W, H, "tops", portrait) as { crop: { sx: number; sw: number } };

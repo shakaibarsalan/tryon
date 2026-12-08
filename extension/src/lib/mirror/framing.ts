@@ -17,6 +17,16 @@ const VISIBLE = 0.5;
 /** Chest below the shoulder line, in shoulder widths, that a top needs in the picture. */
 export const MIN_CHEST = 0.6;
 
+/**
+ * Least crop width, in shoulder widths: the shoulders and upper arms. The crop is otherwise portrait
+ * 3:4, the AI's own shape. A wider crop (2.4 shoulder widths, to keep bent elbows in) reaches the AI
+ * letterboxed with the person small in it: tested on the owner seated at his MacBook (6 seeds, a shirt
+ * and a kurti), the 3:4 crop scored 0.59 for garment fidelity against 0.47 and drew a collared,
+ * buttoned shirt on every seed.
+ * The mirror shows a centred 3:4 crop anyway, so the elbows it leaves out are mostly out of view.
+ */
+export const MIN_WIDTH = 1.4;
+
 export type SnapshotPlan = { crop: CropPlan } | { problem: string };
 
 /** Pixel position of a landmark that is in the frame and visible, else undefined. */
@@ -28,7 +38,7 @@ function at(lm: Landmark[], i: number, w: number, h: number): { x: number; y: nu
 
 /**
  * Checks the newest pose (normalised landmarks of the whole camera frame) and plans the crop to send:
- * the full height, centred on the shoulders, at least portrait 3:4 and wide enough for both arms. Bottoms and dresses keep the mirror's own crop rules (no check here).
+ * the full height, centred on the shoulders, portrait 3:4 unless the shoulders need more (MIN_WIDTH). Bottoms and dresses keep the mirror's own crop rules (no check here).
  */
 export function planSnapshot(lm: Landmark[] | null | undefined, width: number, height: number, category: MirrorCategory, fallback: CropPlan): SnapshotPlan {
   if (category === "bottoms") return { crop: fallback };
@@ -45,9 +55,7 @@ export function planSnapshot(lm: Landmark[] | null | undefined, width: number, h
     if (wrist && wrist.y < mid.y) return { problem: "Lower your hands, away from your face and chest." };
   }
   if (height - mid.y < MIN_CHEST * sw) return { problem: "Sit back a little, so your chest shows." };
-  // Arms hang a little outside the shoulders and elbows bend out: 2.4 shoulder widths keeps the
-  // sleeves inside the picture (at 1.7 the crop's edge cut through a sleeve standing up).
-  const sw0 = Math.min(width, Math.max(Math.round((height * 3) / 4), Math.round(sw * 2.4)));
+  const sw0 = Math.min(width, Math.max(Math.round((height * 3) / 4), Math.round(sw * MIN_WIDTH)));
   const sx = Math.round(Math.min(Math.max(mid.x - sw0 / 2, 0), width - sw0));
   return { crop: { sx, sy: 0, sw: sw0, sh: height } };
 }

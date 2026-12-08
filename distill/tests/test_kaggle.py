@@ -42,8 +42,8 @@ class WebcamBoxTests(unittest.TestCase):
             self.assertGreaterEqual(bottom - 300, MIN_CHEST * sw - 1)  # chest the extension needs
             self.assertLessEqual(bottom - 300, 1.5 * sw + 1)  # not the whole body
             w, h = right - left, bottom - top
-            self.assertGreaterEqual(w, 2.4 * sw - 1)  # both sleeves
-            self.assertGreaterEqual(w, h * 3 / 4 - 1)  # at least portrait 3:4
+            self.assertGreaterEqual(w, 1.4 * sw - 1)  # shoulders and upper arms
+            self.assertGreaterEqual(w, h * 3 / 4 - 2)  # at least portrait 3:4 (four edges rounded)
             self.assertAlmostEqual((left + right) / 2, 500, delta=1)  # centred on the shoulders
 
     def test_stays_inside_the_photo(self):
@@ -80,7 +80,7 @@ class SnapshotBoxTests(unittest.TestCase):
 
         left, top, right, bottom = snapshot_box(self.frame(), 1280, 720)
         self.assertEqual((top, bottom), (0, 720))
-        self.assertEqual(right - left, max(round(720 * 3 / 4), round(240 * 2.4)))  # 576 wide
+        self.assertEqual(right - left, round(720 * 3 / 4))  # 3:4, 540 wide (1.4 shoulder widths is 336)
         self.assertAlmostEqual((left + right) / 2, 640, delta=1)
 
     def test_refuses_what_the_extension_refuses(self):
