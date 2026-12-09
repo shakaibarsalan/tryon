@@ -22,7 +22,7 @@ import sys
 import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-FILES = ["distill/*.py", "distill/kaggle/run.py", "vton-server/*.py"]
+FILES = ["distill/*.py", "distill/kaggle/run.py", "vton-server/*.py", "extension/dev/samples/model.jpg", "extension/dev/samples/shirt.jpg", "extension/dev/samples/kurti.jpg"]  # samples: AI-generated, for bench
 CODE_DIR = "/tmp/tryon/code"
 CPU_MODES = ("score", "review", "export")  # no GPU quota spent
 
@@ -97,7 +97,7 @@ def notebook(mode: str, run_args: str, root: str = ROOT) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review", "export"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review", "export", "bench"])
     p.add_argument("--run-args", default="", help="more run.py arguments, as one string")
     p.add_argument("-o", "--out", required=True)
     args = p.parse_args()

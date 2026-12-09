@@ -28,6 +28,9 @@ export: (CPU) with a train notebook's output as an input, copies run/student.saf
 /kaggle/working/student-<iter>.safetensors.png and its sha256 into DONE-export.json. Kaggle's output
 viewer hands out a download link only for files it can preview, such as images, so the adapter goes
 under an image name; it is not an image. Rename it back after downloading and check the sha256.
+bench: (GPU, minutes) with a train notebook's output as an input, times Live AI keyframes with its
+student on one GPU (vton-server/bench_live.py, the AI-generated samples only): seconds per keyframe at
+1 and 2 steps, and the first keyframe of a seed-picking session. Results in /kaggle/working/bench.
 """
 
 from __future__ import annotations
@@ -261,9 +264,26 @@ def export_student() -> dict:
     return {"file": name, "source": src, "bytes": os.path.getsize(src), "sha256": h.hexdigest()}
 
 
+def bench() -> dict:
+    found = sorted(glob.glob("/kaggle/input/**/run/student.safetensors", recursive=True))
+    if not found:
+        raise SystemExit("bench needs a train notebook's output among the inputs")
+    out = os.path.join(WORK, "bench")
+    cmd = [sys.executable, "-u", os.path.join(ROOT, "vton-server", "bench_live.py"), "--weights-dir", WEIGHTS, "--student", found[0], "--out", out]
+    print("$ " + " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, env=env(CUDA_VISIBLE_DEVICES="0"), cwd=os.path.join(ROOT, "vton-server"), capture_output=True, text=True)
+    print(proc.stdout[-20000:] + proc.stderr[-5000:], flush=True)
+    if proc.returncode:
+        raise SystemExit(f"bench_live.py exited {proc.returncode}")
+    line = [l for l in proc.stdout.splitlines() if l.startswith("SUMMARY ")][-1]
+    result = json.loads(line[len("SUMMARY ") :])
+    result["student"] = found[0]
+    return result
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review", "export"])
+    p.add_argument("mode", choices=["smoke", "pairs", "people", "train", "score", "review", "export", "bench"])
     p.add_argument("--hours", type=float, default=11.0, help="work budget from the start of this script (Kaggle stops at 12 h)")
     p.add_argument("--clips", type=int, default=0)
     p.add_argument("--frames", type=int, default=3)
@@ -313,8 +333,10 @@ def main() -> int:
         with open(os.path.join(WORK, f"DONE-{args.mode}.json"), "w") as f:
             json.dump(result, f)
         return 0
-    setup(PIP_PEOPLE if args.mode == "people" else ())
-    if args.mode == "smoke":
+    setup(PIP_PEOPLE if args.mode == "people" else PIP_SCORE if args.mode == "bench" else ())
+    if args.mode == "bench":
+        result = bench()
+    elif args.mode == "smoke":
         result = smoke(args)
     elif args.mode == "pairs":
         vivid = fetch(args.clips or 400, args.frames, args.seed)
