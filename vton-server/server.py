@@ -7,9 +7,10 @@
 
 Live mode (see live.py): the garment once, then camera keyframes one at a time, answered in place.
     POST   /v1/live             {garment_image, category, garment_photo_type?, num_timesteps?, seed?}
-                                -> 201 {id, steps, ttl_s}
+                                -> 201 {id, steps, ttl_s, seed}  (seed "auto": picked on the first keyframe)
     POST   /v1/live/<id>/frame  body: the keyframe itself (image/jpeg)  -> 200 image/jpeg render,
-                                X-Timings: "prep=12;render=340" (ms). 409 busy = send the next one.
+                                X-Timings: "prep=12;render=340" (ms), X-Seed: the seed it used.
+                                409 busy = send the next one.
     DELETE /v1/live/<id>        -> 200 {closed}
 
 Images are data URLs (jpeg/png/webp, at most 1.5 MB each). Jobs run one at a time on one worker
@@ -34,6 +35,7 @@ from typing import Callable, Optional
 from images import MAX_IMAGE_BYTES, ImageError, decode_data_url, sniff_mime, to_data_url
 from jobs import JobStore, QueueFull, RenderError, Runner, start_worker
 from live import Busy, LiveService, SessionNotFound, TooManySessions
+from seedpick import parse_seeds
 
 VERSION = "0.1.0"
 CATEGORIES = {"tops", "bottoms", "one-pieces", "auto"}
@@ -94,7 +96,7 @@ def make_handler(
             if self.path.startswith("/v1/live") and cors_allowed(origin, cors_extra):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
-                self.send_header("Access-Control-Expose-Headers", "X-Timings")
+                self.send_header("Access-Control-Expose-Headers", "X-Timings, X-Seed")
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             origin = self.headers.get("Origin", "")
@@ -158,8 +160,10 @@ def make_handler(
                 self._error(400, "bad_request", "Unknown category or garment_photo_type")
                 return
             steps = clamp_int(body.get("num_timesteps"), live_steps, 1, 50)
+            # No seed: the session picks one on its first keyframe (seedpick.py), if the server can.
+            seed = clamp_int(body.get("seed"), 42, 0, 2**31 - 1) if body.get("seed") is not None else None
             try:
-                session = live.open(garment, category, photo_type, steps, clamp_int(body.get("seed"), 42, 0, 2**31 - 1))
+                session = live.open(garment, category, photo_type, steps, seed)
             except TooManySessions:
                 self._error(429, "rate_limited", "Too many live sessions at once; try again in a minute")
                 return
@@ -169,8 +173,8 @@ def make_handler(
             except RenderError as e:
                 self._error(400, e.code, e.message)
                 return
-            log.info("live session %s opened (%s, %d steps)", session.id[:8], category, steps)
-            self._send(201, {"id": session.id, "steps": steps, "ttl_s": 300})
+            log.info("live session %s opened (%s, %d steps, seed %s)", session.id[:8], category, steps, "auto" if session.seed is None else session.seed)
+            self._send(201, {"id": session.id, "steps": steps, "ttl_s": 300, "seed": "auto" if session.seed is None else session.seed})
 
         def _live_frame(self, session_id: str) -> None:
             person = self._read_body(MAX_IMAGE_BYTES)
@@ -180,7 +184,7 @@ def make_handler(
                 self._error(400, "image_invalid", "The keyframe must be a JPEG, PNG or WebP image")
                 return
             try:
-                image, timings = live.frame(session_id, person)
+                image, timings, seed = live.frame(session_id, person)
             except SessionNotFound:
                 self._error(404, "not_found", "Live session not found (closed, expired, or the server restarted)")
                 return
@@ -195,7 +199,7 @@ def make_handler(
                 self._error(500, "provider_error", f"Render failed: {type(e).__name__}"[:200])
                 return
             ms = ";".join(f"{k}={int(v * 1000)}" for k, v in timings.items())
-            self._send_bytes(200, image, sniff_mime(image) or "image/jpeg", {"X-Timings": ms})
+            self._send_bytes(200, image, sniff_mime(image) or "image/jpeg", {"X-Timings": ms, "X-Seed": str(seed)})
 
         def _error(self, status: int, code: str, message: str) -> None:
             self._send(status, {"error": {"code": code, "message": message}})
@@ -324,6 +328,11 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--cfg-steps", type=int, default=int(os.environ.get("VTON_CFG_STEPS", "0")), help="guide only the first N steps (0 = all), the rest at half cost")
     p.add_argument("--live-steps", type=int, default=int(os.environ.get("VTON_LIVE_STEPS", "4")), help="default diffusion steps for live keyframes (1-50)")
     p.add_argument("--student", default=os.environ.get("VTON_STUDENT"), help="a distilled student (distill/train.py) for live keyframes, 1-2 steps")
+    p.add_argument(
+        "--live-seeds",
+        default=os.environ.get("VTON_LIVE_SEEDS", "2,42,1"),
+        help="with --student: seeds a live session tries on its first keyframe, keeping the one whose garment looks most like the product (seedpick.py); one seed = always that seed",
+    )
     p.add_argument("--fake", action="store_true", help="no model: return the person photo after a short wait (UI work)")
     args = p.parse_args(argv)
 
@@ -342,8 +351,17 @@ def main(argv: Optional[list] = None) -> int:
 
         runner_obj = FashnRunner(args.weights_dir, device=args.device, dtype=args.dtype, guidance=args.guidance, cfg_steps=max(0, args.cfg_steps), student=args.student)
 
+    try:
+        seeds = parse_seeds(args.live_seeds)
+    except ValueError as e:
+        log.error("--live-seeds: %s", e)
+        return 2
+    pick = None
+    if len(seeds) > 1 and (args.fake or args.student):
+        pick = runner_obj.render_live_pick if args.fake or runner_obj.load_scorer() else None
     store = JobStore()
-    live = LiveService(runner_obj.prepare_live, runner_obj.render_live)
+    live = LiveService(runner_obj.prepare_live, runner_obj.render_live, pick=pick, seeds=seeds)
+    log.info("live seeds: %s", f"picked from {list(seeds)} on each session's first keyframe" if live.picks_seeds else (seeds[0] if seeds else 42))
     cors_extra = tuple(o.strip() for o in os.environ.get("VTON_CORS_ORIGINS", "").split(",") if o.strip())
     httpd = serve(
         args.host,

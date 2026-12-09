@@ -53,6 +53,11 @@ writes the renders to `eval/out/bench` (git-ignored). The sample photos are AI-g
 | `POST /v1/tryon` | `{person_image, garment_image, category, garment_photo_type?, num_timesteps?, seed?}`, data URLs (jpeg, png, webp, 1.5 MB each). Answers `202 {id, status: "queued", position}` |
 | `GET /v1/tryon/<id>` | `{id, status, position?, progress?: {step, steps}, result_image?, error?, ms?}` |
 | `GET /health` | `{ok, device, dtype, guidance, queued, busy}` |
+| `POST /v1/live` | `{garment_image, category, garment_photo_type?, num_timesteps?, seed?}`. Prepares the garment once. Answers `201 {id, steps, ttl_s, seed}` (`seed: "auto"` when the server picks it) |
+| `POST /v1/live/<id>/frame` | The keyframe itself (`image/jpeg`). Answers the render (`image/jpeg`) with `X-Timings` (ms) and `X-Seed`; `409 busy` while the previous keyframe renders |
+| `DELETE /v1/live/<id>` | `{closed}` |
+
+**Seed picking (live, with `--student`).** With the distilled student the noise seed changes a render more than extra training did: on the owner's own frames (Dec 2026), seed 42 often lost a shirt's collar and buttons where seed 2 kept them, and no single seed was best for every garment. So a live session opened without a `seed` renders its first keyframe once per seed in `--live-seeds` (default `2,42,1`; the keyframe's pose is found only once), keeps the render whose garment looks most like the product photo (`distill/score_pairs.py`'s garment score: DINOv2-small patch features, CPU, about 0.2 s a render), and uses that seed for every later keyframe. The first keyframe takes about as many times longer as there are seeds. One seed (`--live-seeds 42`) turns picking off, and so does a missing scorer package (`ai-edge-litert`, `transformers`), with a warning.
 
 Jobs run one at a time on one worker thread (one GPU), with at most 8 waiting. Images live in memory only: a job's inputs are dropped when it ends and its result 10 minutes later.
 
@@ -66,7 +71,7 @@ Set `VTON_SERVER_TOKEN` to require `Authorization: Bearer <token>` on `/v1`. The
 python3 -m unittest discover -s vton-server/tests
 ```
 
-29 tests, standard library only (no model needed): data URL checks, the job queue, the body check, and the HTTP API with a fake runner.
+56 tests, standard library only (no model needed): data URL checks, the job queue, the body check, live sessions and seed picking, and the HTTP API with a fake runner.
 
 ## Licence
 

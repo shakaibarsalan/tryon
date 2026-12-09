@@ -50,9 +50,10 @@ class LiveServiceTests(unittest.TestCase):
         s = svc.open(PNG, "tops", "flat-lay", steps=2, seed=7)
         self.assertEqual(len(self.prepared), 1)
         for _ in range(3):
-            image, timings = svc.frame(s.id, JPEG)
+            image, timings, seed = svc.frame(s.id, JPEG)
             self.assertEqual(image, JPEG + bytes([2, 7]))
             self.assertIn("render", timings)
+            self.assertEqual(seed, 7)
         self.assertEqual(len(self.prepared), 1)  # not prepared again per frame
         self.assertEqual(svc.get(s.id).frames, 3)
 
@@ -85,6 +86,52 @@ class LiveServiceTests(unittest.TestCase):
         for _ in range(2):
             with self.assertRaises(RenderError):
                 svc.frame(s.id, JPEG)
+        self.assertFalse(svc.get(s.id).busy)
+
+    def picking(self, seeds=(2, 42, 1)):
+        picks = []
+
+        def pick(p, person, steps, candidates):
+            picks.append(tuple(candidates))
+            return person + b"picked", {"render": 0.03, "pick": 0.01}, candidates[1]
+
+        svc = self.service(pick=pick, seeds=seeds)
+        return svc, picks
+
+    def test_first_keyframe_picks_the_seed_then_keeps_it(self):
+        svc, picks = self.picking()
+        self.assertTrue(svc.picks_seeds)
+        s = svc.open(PNG, "tops", "auto", 2)
+        self.assertIsNone(s.seed)
+        image, timings, seed = svc.frame(s.id, JPEG)
+        self.assertEqual((image, seed, picks), (JPEG + b"picked", 42, [(2, 42, 1)]))
+        self.assertIn("pick", timings)
+        image, _, seed = svc.frame(s.id, JPEG)  # later keyframes: one render with the picked seed
+        self.assertEqual((image, seed, len(picks)), (JPEG + bytes([2, 42]), 42, 1))
+
+    def test_a_seed_from_the_client_is_kept(self):
+        svc, picks = self.picking()
+        s = svc.open(PNG, "tops", "auto", 2, seed=5)
+        self.assertEqual(svc.frame(s.id, JPEG)[2], 5)
+        self.assertEqual(picks, [])
+
+    def test_no_picking_without_two_seeds(self):
+        svc, picks = self.picking(seeds=(9,))
+        self.assertFalse(svc.picks_seeds)
+        s = svc.open(PNG, "tops", "auto", 2)
+        self.assertEqual((s.seed, svc.frame(s.id, JPEG)[2], picks), (9, 9, []))
+        plain = self.service()  # no picker, no seeds: the old default
+        self.assertEqual(plain.open(PNG, "tops", "auto", 2).seed, 42)
+
+    def test_a_failed_pick_leaves_the_seed_open(self):
+        def broken(p, person, steps, candidates):
+            raise RenderError("image_invalid", "bad")
+
+        svc = self.service(pick=broken, seeds=(2, 42))
+        s = svc.open(PNG, "tops", "auto", 2)
+        with self.assertRaises(RenderError):
+            svc.frame(s.id, JPEG)
+        self.assertIsNone(svc.get(s.id).seed)  # the next keyframe picks again
         self.assertFalse(svc.get(s.id).busy)
 
     def test_expiry_close_and_limit(self):
@@ -151,10 +198,21 @@ class LiveHttpTests(unittest.TestCase):
         self.assertEqual(image, JPEG)
         self.assertEqual(headers["Content-Type"], "image/jpeg")
         self.assertIn("render=", headers["X-Timings"])
+        self.assertEqual(headers["X-Seed"], "42")
         status, _, raw = self.request("DELETE", f"/v1/live/{s['id']}")
         self.assertEqual((status, json.loads(raw)), (200, {"closed": True}))
         status, _, raw = self.request("POST", f"/v1/live/{s['id']}/frame", JPEG, {"Content-Type": "image/jpeg"})
         self.assertEqual((status, json.loads(raw)["error"]["code"]), (404, "not_found"))
+
+    def test_seed_auto_when_the_server_picks(self):
+        runner = FakeRunner(seconds=0.05)
+        self.live._pick, self.live._seeds = runner.render_live_pick, (2, 42, 1)  # as main() sets it up
+        status, s = self.open_session()
+        self.assertEqual((status, s["seed"]), (201, "auto"))
+        _, headers, _ = self.request("POST", f"/v1/live/{s['id']}/frame", JPEG, {"Content-Type": "image/jpeg"})
+        self.assertEqual(headers["X-Seed"], "2")  # the fake picks the first seed
+        self.assertIn("pick=", headers["X-Timings"])
+        self.assertEqual(self.open_session(seed=7)[1]["seed"], 7)
 
     def test_steps_from_the_client_are_clamped(self):
         self.assertEqual(self.open_session(num_timesteps=99)[1]["steps"], 50)
@@ -178,7 +236,7 @@ class LiveHttpTests(unittest.TestCase):
         _, s = self.open_session()
         _, headers, _ = self.request("POST", f"/v1/live/{s['id']}/frame", JPEG, {"Content-Type": "image/jpeg", "Origin": ok})
         self.assertEqual(headers["Access-Control-Allow-Origin"], ok)
-        self.assertEqual(headers["Access-Control-Expose-Headers"], "X-Timings")
+        self.assertEqual(headers["Access-Control-Expose-Headers"], "X-Timings, X-Seed")
 
 
 class LiveHttpTokenTests(LiveHttpTests):

@@ -22,7 +22,7 @@ import logging
 import os
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from jobs import Job, RenderError
 from live import Busy
@@ -67,6 +67,12 @@ def body_problem(category: str, people: List[Dict]) -> Optional[RenderError]:
     return None
 
 
+def _jpeg(img) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
 class FakeRunner:
     """No model: waits a moment and returns the person photo. For UI work and smoke tests."""
 
@@ -90,6 +96,10 @@ class FakeRunner:
     def render_live(self, prepared: object, person: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:
         time.sleep(self.seconds / 10)
         return person, {"prep": 0.0, "render": self.seconds / 10}
+
+    def render_live_pick(self, prepared: object, person: bytes, steps: int, seeds: Sequence[int]) -> Tuple[bytes, Dict[str, float], int]:
+        time.sleep(self.seconds / 10 * len(seeds))
+        return person, {"prep": 0.0, "render": self.seconds / 10 * len(seeds), "pick": 0.0}, seeds[0]
 
 
 class FashnRunner:
@@ -125,6 +135,7 @@ class FashnRunner:
             self._guide_first_steps_only()
         # A distilled student for live keyframes (student.py), off for everything else.
         self.student: Optional[str] = None
+        self._scorer = None  # seedpick.GarmentScorer, loaded by load_scorer()
         self.student_mu = 1.5  # time shift of its steps, from the adapter (train.py --mu)
         if student:
             from student import load_student
@@ -338,6 +349,7 @@ class FashnRunner:
                 return {
                     "category": category,
                     "photo_type": photo_type,
+                    "photo": g,  # the product photo, for seed picking's garment score
                     "garment": self._tensor(self.pipe.resize_pad_fn(garment_img)),
                     "garment_pose": self._tensor(self.pipe.resize_pad_fn(pose_img, interpolation=P.cv2.INTER_NEAREST_EXACT)),
                     "label": torch.tensor([self.pipe.CATEGORY_TO_LABEL[category]], device=self.pipe.device),
@@ -383,14 +395,35 @@ class FashnRunner:
         x = student_sample(model, noise, cond, steps=max(1, min(steps, 4)), mu=self.student_mu)
         return tensor_to_pil(x[0].float().clamp(-1, 1), unnormalize=True)
 
+    def _render_image(self, prepared: Dict[str, object], person: Dict[str, object], steps: int, seed: int):
+        """One render of a prepared garment on a prepared keyframe (PIL, unpadded). Call with the lock held."""
+        import torch
+
+        if self.student is not None:
+            image = self.student_image(prepared, person, steps, seed)
+        else:
+            # One seed for the whole session: consecutive keyframes of the same garment then
+            # look alike, which keeps the switch between them small.
+            torch.manual_seed(seed)
+            self._model_calls = 0
+            image = self.pipe._sample(
+                ca_images=person["ca"],
+                garment_images=prepared["garment"],
+                person_poses=person["pose"],
+                garment_poses=prepared["garment_pose"],
+                garment_categories=prepared["label"],
+                num_timesteps=steps,
+                guidance_scale=max(1.0, self.guidance),
+                skip_cfg_last_n_steps=1,
+                use_tqdm=False,
+            )[0]
+        return self.pipe.resize_pad_fn.unpad(image)
+
     def render_live(self, prepared: object, person_bytes: bytes, steps: int, seed: int) -> Tuple[bytes, Dict[str, float]]:
         """The person half for one keyframe. Segmentation-free, as the jobs run: the person's human
         parsing would be thrown away (create_clothing_agnostic_image returns the image unchanged),
         so it isn't run. A keyframe never waits behind a job: the GPU being busy is an answer."""
-        import numpy as np
         import torch
-        from fashn_vton import pipeline as P
-        from PIL import Image
 
         if not self._lock.acquire(timeout=0.05):
             raise Busy()
@@ -399,31 +432,57 @@ class FashnRunner:
                 t0 = time.time()
                 person = self.prepare_person(person_bytes)
                 t1 = time.time()
-                if self.student is not None:
-                    image = self.student_image(prepared, person, steps, seed)
-                else:
-                    # One seed for the whole session: consecutive keyframes of the same garment then
-                    # look alike, which keeps the switch between them small.
-                    torch.manual_seed(seed)
-                    self._model_calls = 0
-                    image = self.pipe._sample(
-                        ca_images=person["ca"],
-                        garment_images=prepared["garment"],
-                        person_poses=person["pose"],
-                        garment_poses=prepared["garment_pose"],
-                        garment_categories=prepared["label"],
-                        num_timesteps=steps,
-                        guidance_scale=max(1.0, self.guidance),
-                        skip_cfg_last_n_steps=1,
-                        use_tqdm=False,
-                    )[0]
-                out = self.pipe.resize_pad_fn.unpad(image)
+                out = self._render_image(prepared, person, steps, seed)
                 t2 = time.time()
         finally:
             self._lock.release()
-        buf = io.BytesIO()
-        out.convert("RGB").save(buf, format="JPEG", quality=90)
-        return buf.getvalue(), {"prep": t1 - t0, "render": t2 - t1}
+        return _jpeg(out), {"prep": t1 - t0, "render": t2 - t1}
+
+    def load_scorer(self) -> bool:
+        """Loads seed picking's garment scorer (seedpick.py); False if it can't load."""
+        from seedpick import load_scorer
+
+        self._scorer = load_scorer()
+        return self._scorer is not None
+
+    def render_live_pick(self, prepared: object, person_bytes: bytes, steps: int, seeds: Sequence[int]) -> Tuple[bytes, Dict[str, float], int]:
+        """The first keyframe of a session: rendered once per seed (the keyframe's pose only once),
+        and the render whose garment looks most like the product photo wins (seedpick.py)."""
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        from seedpick import best_seed
+
+        if self._scorer is None:
+            image, timings = self.render_live(prepared, person_bytes, steps, seeds[0])
+            return image, timings, seeds[0]
+        if not self._lock.acquire(timeout=0.05):
+            raise Busy()
+        try:
+            with torch.inference_mode():
+                t0 = time.time()
+                person = self.prepare_person(person_bytes)
+                t1 = time.time()
+                renders = {seed: self._render_image(prepared, person, steps, seed) for seed in seeds}
+                t2 = time.time()
+        finally:
+            self._lock.release()
+        # Scored on the CPU, after the lock: other sessions' keyframes needn't wait for it.
+        keyframe = Image.open(io.BytesIO(person_bytes)).convert("RGB")
+        scores: Dict[int, Optional[float]] = {}
+        for seed, out in renders.items():
+            rgb = np.asarray(out.convert("RGB"))
+            seen = np.asarray(keyframe.resize((rgb.shape[1], rgb.shape[0]), Image.LANCZOS))
+            try:
+                scores[seed] = self._scorer(seen, prepared["photo"], rgb)
+            except Exception:
+                log.exception("garment score failed for seed %d", seed)
+                scores[seed] = None
+        seed = best_seed(scores, seeds)
+        t3 = time.time()
+        log.info("live seed %d picked from %s", seed, {k: (None if v is None else round(v, 3)) for k, v in scores.items()})
+        return _jpeg(renders[seed]), {"prep": t1 - t0, "render": t2 - t1, "pick": t3 - t2}, seed
 
     def _empty_cache(self) -> None:
         try:
